@@ -1,0 +1,322 @@
+# Sigma Optimisation — Technical Architecture & Implementation Plan
+
+> [!CAUTION]
+> **CRITICAL RULE — UNOBFUSCATED MINECRAFT 26.3:**  
+> Target **unobfuscated Minecraft 26.3 (Wilderness Bound) official Mojang class, method, and field names** (`net.minecraft.server.level.ServerPlayer`, `net.minecraft.client.Minecraft`, `net.minecraft.world.level.Level`, `net.minecraft.server.network.ServerGamePacketListenerImpl`, etc.).  
+> **NEVER** generate Yarn mappings, Intermediary names, a `mappings` block in `build.gradle` (do **not** even call `loom.officialMojangMappings()`, which errors on 26.1+), `modImplementation`, legacy obfuscated Mixin targets, or Mixin refmaps.
+
+---
+
+## 1. Pinned Toolchain Matrix & `build.gradle` Reference
+
+| Component | Pinned Version / Coordinate | Notes |
+| :--- | :--- | :--- |
+| **JDK** | **Java 25** (class file version `69.0`) | Provides native `java.lang.foreign` (FFM API) out of the box—no JNA/JNI dependency needed for macOS native calls. |
+| **Gradle** | **9.6.0** | Wrapper pinned to `gradle-9.6.0`. |
+| **Fabric Loom** | `net.fabricmc.fabric-loom` **1.17** | Non-remapped Loom plugin. Use standard `implementation` / `compileOnly` / `runtimeOnly` and `loom { splitEnvironmentSourceSets() }`. |
+| **Minecraft** | `com.mojang:minecraft:26.3` | Shipped unobfuscated with official Mojang names. |
+| **Fabric Loader** | `net.fabricmc:fabric-loader:0.19.5+` | Minimum `0.19.5`. |
+| **Fabric API** | `net.fabricmc.fabric-api:fabric-api:0.160.7+26.3+` | Unobfuscated `26.3` build. |
+| **Simple Voice Chat** | `voicechat-fabric:2.6.28+26.3` + `de.maxhenkel.voicechat:voicechat-api:2.6.0` | Server plugin API + runtime companion. |
+| **Sound Physics Remastered** | `1.5.5+26.3` | Runtime modpack companion (spatial reverb for SVC). |
+
+### Reference `build.gradle` (Unobfuscated 26.3)
+
+```groovy
+plugins {
+    id 'java'
+    id 'net.fabricmc.fabric-loom' version '1.17'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name // "sigma-optimisation"
+}
+
+loom {
+    splitEnvironmentSourceSets()
+
+    mods {
+        "sigma_optimisation" {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven { url = "https://maven.maxhenkel.de/repository/public" }
+    maven { url = "https://api.modrinth.com/maven" }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}" // 26.3
+    // NO mappings block on 26.3 (do not use Yarn or loom.officialMojangMappings())
+
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"       // 0.19.5+
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}" // 0.160.7+26.3+
+
+    implementation "de.maxhenkel.voicechat:voicechat-api:2.6.0"
+    runtimeOnly "maven.modrinth:simple-voice-chat:fabric-2.6.28+26.3"
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release.set(25)
+}
+```
+
+---
+
+## 2. System Topology & Repository Layout
+
+```mermaid
+flowchart LR
+    subgraph Mac["Apple Silicon MacBook Client (Fabric 26.3)"]
+        CMod["Client Source Set\n(Sigma Optimisation)"]
+        FFM["Java 25 FFM Bridge\nDisplayServices / Volume / pmset / say"]
+        Shader["Metal-Safe GLSL #version 150\nPost-Blit Shader & Vignettes"]
+        Audio["Procedural Sawtooth Synth (-6 dBFS)\n+ Vanilla Mutation DSP"]
+        CMod --> FFM
+        CMod --> Shader
+        CMod --> Audio
+    end
+
+    subgraph Proxmox["Proxmox Host (CUDA Quadro T1000 4 GB + Headless D-Bus)"]
+        subgraph MCServer["Fabric 26.3 Server (Main Source Set)"]
+            Core["4-Act State Machine\n& Deterministic 0ms Engine"]
+            SVC["SVC VoicechatPlugin\n(Network Thread -> Queue)"]
+            GUI["54-Slot Chest Config GUI\n(/sigma config | /so config)"]
+            Dim["sigma_optimisation:void_plane\n(Oak Door Dimension)"]
+        end
+
+        subgraph Sidecar["Python Director Sidecar (director-sidecar/)"]
+            VAD["Silero VAD + faster-whisper\n(base.en/small.en int8, <1.2 GB VRAM)"]
+            Ring["In-RAM 2-4s PCM Ring Buffer\n+ Pitch/Bit-Crush DSP"]
+            Agy["Async agy CLI Orchestrator\n(dbus-run-session + gnome-keyring)"]
+        end
+
+        SVC -- "Bounded Queue -> WS (127.0.0.1:8765)" --> VAD
+        SVC -- "LocationalAudioChannel" --> Ring
+        Core <-- "Events / Directives (WS)" --> Agy
+    end
+
+    MCServer <-- "S2C / C2S CustomPayload" --> CMod
+```
+
+### Monorepo Directory Layout
+
+```text
+sigma-optimisation/
+├── build.gradle
+├── gradle.properties
+├── DESIGN_SPEC.md
+├── ARCHITECTURE.md
+├── src/
+│   ├── main/
+│   │   ├── java/com/sigma/optimisation/
+│   │   │   ├── SigmaOptimisationMod.java          # Common entrypoint & payload registration
+│   │   │   ├── config/                            # settings.json, players.json, chest GUI
+│   │   │   ├── director/                          # 4-Act state machine, deterministic 0ms engine, WS bridge
+│   │   │   ├── entity/                            # HerobrineEntity (stalking/glitched), DankSheep
+│   │   │   ├── event/                             # Tier 1, Tier 2, Tier 3, Moons, Corruption, Act 4
+│   │   │   ├── dimension/                         # sigma_optimisation:void_plane + Oak Door sequence
+│   │   │   ├── voice/                             # SVC VoicechatPlugin, mute map, Opus queue, mimicry
+│   │   │   ├── network/                           # CustomPayload codecs (S2C / C2S)
+│   │   │   └── mixin/                             # Unobfuscated server/common Mixins (no refmap)
+│   │   └── resources/
+│   │       ├── fabric.mod.json
+│   │       ├── sigma_optimisation.mixins.json
+│   │       └── data/sigma_optimisation/dimension_type/ & dimension/
+│   └── client/
+│       ├── java/com/sigma/optimisation/client/
+│       │   ├── SigmaOptimisationClient.java       # Client entrypoint, keybinds, panic restore
+│       │   ├── macos/                             # Java 25 FFM DisplayServices, volume, pmset, say
+│       │   ├── audio/                             # Procedural sawtooth synth, vanilla Mutation DSP
+│       │   ├── render/                            # Extended-range Herobrine, twisted-neck, deep-fry post-blit
+│       │   ├── hud/                               # Vignettes, FOV zoom, 100% brightness face flash
+│       │   └── mixin/client/                      # Unobfuscated client Mixins (no refmap)
+│       └── resources/
+│           ├── sigma_optimisation.client.mixins.json
+│           └── assets/sigma_optimisation/
+│               ├── textures/                      # Innocuous names: lut_calib_01.png, frame_vignette_a.png
+│               └── shaders/                       # GLSL #version 150 Metal-safe post-blit shaders
+└── director-sidecar/
+    ├── pyproject.toml
+    ├── systemd/sigma-director.service             # dbus-run-session + gnome-keyring wrapper
+    ├── schemas/director_decision.schema.json      # Strict JSON schema for agy --json-schema
+    └── src/sigma_director/
+        ├── main.py                                # WebSocket server (ws://127.0.0.1:8765)
+        ├── stt_pipeline.py                        # Silero VAD + CUDA faster-whisper + phonetic gate
+        ├── mimicry_buffer.py                      # In-RAM rolling PCM clips + pitch/bit-crush DSP
+        └── agy_orchestrator.py                    # Async agy -p runner + 3-tier quota fallback
+```
+
+---
+
+## 3. Stealth Disguise Architecture (`Sigma Optimisation`)
+
+To preserve the surprise of voice listening, AI orchestration, and macOS system control:
+- **`fabric.mod.json`:**
+  - `id`: `sigma_optimisation`
+  - `name`: `Sigma Optimisation`
+  - `description`: *"Lightweight client & server frame-pacing, audio-buffer, and chunk-tick optimisation suite."*
+- **Logging & Crash Reports:**
+  - All client and server loggers use prefix `[SigmaOptimisation]`.
+  - Client logs **never** emit `"Herobrine"`, `"Jumpscare"`, `"Haunt"`, `"Dossier"`, or voice transcripts—only neutral telemetry wording (e.g., `Calibrating audio buffer`, `Refreshing display LUT`).
+- **Controls & Commands:**
+  - Emergency restore keybind is labeled `"Reset Display & Audio Calibration"` under category `"Sigma Optimisation"`.
+  - `/sigma` and `/so` commands require `Commands.hasPermission(2)` on the root node so non-operators see zero tab-completion or command registration.
+- **Mundane Asset Strategy:**
+  - Textures use innocuous filenames (`lut_calib_01.png`, `frame_vignette_a.png`, `overlay_noise_01.png`).
+  - **Zero bundled horror `.ogg` files where avoidable:** The **250–350 Hz sawtooth jumpscare** is synthesized procedurally in memory (PCM buffer hard-limited to `-6 dBFS`), and the relaunch **distorted C418 *Mutation*** applies real-time client DSP over Minecraft's existing built-in *Mutation* sound asset, triggered by an opaque binary flag file (`.minecraft/config/sigma_optimisation_cache.bin`).
+
+---
+
+## 4. Proxmox `agy` CLI Director, Auth, Keyring & 3-Tier Quota Architecture
+
+### CLI vs. SDK Rule
+The Proxmox sidecar **must invoke `agy` CLI in headless mode**—never `antigravity-sdk-python`—because only `agy` CLI authenticates against and bills to your personal **Google AI Pro** subscription quota (the Python SDK requires API keys or GCP ADC):
+
+```bash
+agy --model <model> \
+    -p "<compact_context_and_transcripts>" \
+    --output-format json \
+    --json-schema /opt/sigma-director/schemas/director_decision.schema.json
+```
+
+Validated JSON decisions are read strictly from `.structured_output` on `stdout`; `stderr` is routed to sidecar diagnostics.
+
+### Headless Linux Keyring Setup (Proxmox VM/LXC)
+On Linux, `agy` stores OAuth session tokens via `secret-service` over D-Bus. Without a desktop session, `agy -p` will fail or loop on keyring errors.
+1. Perform a one-time interactive `agy` login on the Proxmox host inside a temporary D-Bus + `gnome-keyring-daemon` session.
+2. Run the production sidecar under `systemd` wrapped in `dbus-run-session`, unlocking `gnome-keyring-daemon --unlock` at service startup before launching Python.
+
+### Async Non-Blocking Execution & 3-Tier Quota Fallback
+- `agy -p` cold starts (2–6 seconds) execute via `asyncio.create_subprocess_exec` with a hard timeout (e.g., `25s`) inside a dedicated async task—completely decoupled from the CUDA STT loop and Fabric's 20 TPS tick thread.
+- **Event-Driven Cadence:** Wakes every **2–4 minutes** of active play, or immediately on high-priority triggers (Herobrine named, trash-talk/dare candidate detected, lone player underground, post-chase).
+- **3-Tier Fallback Chain:**
+  1. **Tier A (Primary Google AI Pro Gemini Quota):** `Gemini 4 Hydrogen` for routine ticks/whispers; `Gemini 4 Carbon` or `Gemini 4 Neon` for dossier synthesis, provocation verification, and Act transitions.
+  2. **Tier B (Separate Third-Party Pro Quota Bucket):** Sidecar monitors `agy usage --json` and CLI exit codes. If Gemini 5-hour/weekly quota reaches `0%`, it automatically switches `--model` to a low-cost third-party model included on paid Google AI Pro (e.g., Claude Sonnet/Haiku low-effort tier from `agy models`), which draws from a separate quota bucket.
+  3. **Tier C (Offline / Deterministic Java Fallback):** If the sidecar is unreachable or all AI buckets are exhausted, the Fabric server's deterministic Java Director schedules encounters seamlessly using persisted player dossiers and configured weights.
+
+---
+
+## 5. Simple Voice Chat (SVC) & Audio Pipeline Architecture
+
+### Strict Threading Boundary
+`MicrophonePacketEvent` fires asynchronously on SVC's UDP network thread. **Never touch `ServerLevel`, `ServerPlayer`, or entity state inside it:**
+1. **Lock-Free Chase Mute:** Check `ConcurrentHashMap<UUID, MuteState>`. If the speaker is currently chase-muted, call `event.cancel()` immediately on the SVC thread.
+   - *Design Note:* Cancelling `MicrophonePacketEvent` server-side blocks the victim's voice across **both proximity chat and SVC Group Chats** while leaving their own client HUD unmuted—they believe they are screaming for help while friends hear nothing. Add a config option to auto-dissolve/restrict SVC groups during chases or the Act 4 climax if desired.
+2. **Thread-Safe Audio Capture:** Copy raw Opus bytes + speaker UUID + world coordinates into a bounded `ArrayBlockingQueue` drained by the WebSocket sender thread.
+3. **Main-Thread Re-entry:** Every gameplay directive from the Python sidecar is dispatched onto the server tick thread via `minecraftServer.execute(...)`.
+
+### CUDA STT & Voice Mimicry Pipeline (Quadro T1000 4 GB)
+- **STT:** Silero VAD gates silence before passing speech segments to `faster-whisper` (`base.en` or `small.en`, `int8`), keeping VRAM around `0.6–1.2 GB` and transcription under `500 ms`.
+- **Confidence & Phonetic Gate:** Deterministic voice triggers (especially *Dank Sheep* and trash-talk/dare flags) require minimum Whisper log-probability/no-speech thresholds plus phonetic/context validation to prevent false positives on mumbled speech.
+- **In-RAM Voice Mimicry:** Sidecar maintains an in-RAM ring buffer of the last 8–10 clean 2–4s speech clips per player (`48 kHz` mono PCM, never written to disk). On a mimicry directive, Python applies subtle pitch shift / bit-crush / bandpass and returns PCM frames to Java, which encodes via SVC `OpusEncoder` and injects them into `VoicechatServerApi.createLocationalAudioChannel(...)` at occluded cave/corner coordinates so **Sound Physics Remastered** applies authentic cave reverb.
+
+---
+
+## 6. Networking, Apple Silicon macOS Bridge & Shader Compatibility
+
+### Fabric `CustomPayload` Channel Map
+
+| Payload ID | Direction | Purpose |
+| :--- | :--- | :--- |
+| `sigma_optimisation:mac_directive` | S2C | Brightness target/pulse, safe volume dip, window title, `say -v Whisper` |
+| `sigma_optimisation:client_telemetry` | C2S | Local wall-clock hour/min, MacBook battery %, FFM availability |
+| `sigma_optimisation:long_range_sighting` | S2C | Extended-distance Herobrine render proxy beyond vanilla tracking range |
+| `sigma_optimisation:paranoia_hallucination` | S2C | Client-only phantom sign/torch, fake whisper/leave, twisted-neck player stare |
+| `sigma_optimisation:chase_overlay` | S2C | Red world-border vignette, static noise vignette, FOV zoom, HUD hide |
+| `sigma_optimisation:corruption_state` | S2C | Camera roll angle, item texture-swap seed, deep-fry intensity, moon scale |
+| `sigma_optimisation:sawtooth_jumpscare` | S2C | 250–350 Hz procedural sawtooth + 100% brightness Herobrine face flash |
+| `sigma_optimisation:forced_exit` | S2C | Writes `sigma_optimisation_cache.bin`, shows `"you failed"`, quits client |
+
+### Apple Silicon macOS Native Bridge (Java 25 FFM)
+- **Built-In Display Brightness:** `java.lang.foreign.Linker` binds `/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices` (`DisplayServicesGetBrightness`, `DisplayServicesSetBrightness`) and `CoreGraphics` (`CGMainDisplayID`). Requires `--enable-native-access=ALL-UNNAMED` (automatically falls back to an in-game fullscreen blackout/gamma overlay if native access is unavailable).
+- **Headphone-Safe Volume:** Read/gently dip system volume via `osascript` / CoreAudio during quiet dread. **Hard Rule:** never raise system volume before loud jumpscares, and brickwall-limit all synthesized sawtooth/sting audio at `-6 dBFS`.
+- **Context & TTS:** Async 60-second poll for `pmset -g batt` and local time; GLFW window title updates; post-exit `say -v Whisper` at very low volume. Native notification banners are omitted unless Phase 0 confirms zero permission popup / Script Editor giveaway.
+- **Crash-Proof Safety Restore Contract:** Snapshot initial brightness and volume on server join -> write to `.minecraft/config/sigma_optimisation_restore.json` -> restore on disconnect, normal exit, JVM shutdown hook, a detached 2-second shell watchdog before `"you failed"` forced exit, next-launch startup check, and the `"Reset Display & Audio Calibration"` panic keybind.
+
+### Deep-Fried Shader & Sodium/Iris Compatibility (Apple Silicon Metal)
+- Apple Silicon's OpenGL 4.1 Core over Metal enforces strict **`#version 150`** GLSL syntax (explicit float literals, no implicit int-to-float casts).
+- To avoid Iris shaderpacks bypassing vanilla `PostChain`, execute a standalone `#version 150` fullscreen post-blit pass directly on `Minecraft.getInstance().getMainRenderTarget()` after world/Iris rendering completes.
+
+---
+
+## 7. Tightened Gameplay & SMP Edge-Case Contracts
+
+1. **"Active Player" Definition (No Act 3 / Act 4 Soft-Locks):**
+   - **Act 2 -> Act 3 Gate:** Requires `jumpscared == true` for every non-exempt player who is **currently online** OR has `>= 1.0h` total playtime **and** logged in within the past **72 hours** (thresholds configurable in `/sigma config`, with per-player OP exempt/force-complete overrides). Late joiners during Act 3 receive Act 3 corruption while remaining eligible for their own Signature Chase.
+   - **Act 4 Shrine Keepsake Gate:** Requires personal Cursed Keepsakes from all **currently online** non-exempt players present at the shrine (plus configurable minimum count and instant OP override in `/sigma config`).
+2. **Day-1 Pre-Seedable Real Names:**
+   - `config/sigma_optimisation/players.json` maps UUID/username -> `realName`, `nicknames`, and `exempt` before server launch, editable live via `/sigma config` -> *Player Dossiers* and `/sigma dossier setname <player> <realName>`.
+3. **Act 3 Random Noclip Void-Fall Safety Contract:**
+   - **Preconditions:** `onGround()`, standing on solid non-tile-entity block, not in liquid/vehicle/portal/`void_plane`, `health > 4.0f`, no active chase.
+   - **Execution:** Snapshot verified 2-block-clear solid return coordinate -> set server-side `noclipInvulnerable = true` (cancels void, fall, and suffocation damage) -> reset `ServerGamePacketListenerImpl` floating tick counter every tick (prevents vanilla `"Flying is not enabled"` kick) -> drop collision for `2.5–3.5s` -> restore collision, set `fallDistance = 0`, zero velocity, teleport to verified return coordinate (also runs immediately on disconnect), and hold `1.5s` post-return grace invulnerability.
+4. **Oak Door Dimension (`sigma_optimisation:void_plane`) & Anti-Cheese Chase Contract:**
+   - Adventure-like mining/placing lock on the black concrete plane, ender-pearl/chorus suppression while inside, saved Overworld return position persisted across disconnects/crashes.
+   - **Anti-Cheese:** If a chased target disconnects or encloses themselves with zero valid pathfinding for `N` seconds, the chase cancels cleanly; on next join (or exit), Herobrine whispers *"Thought you could get away?"* and the player remains primed for a future chase.
+
+---
+
+## 8. Phased Implementation Roadmap (Phase 0 + Milestones 1–7)
+
+> [!IMPORTANT]
+> **Session Handoff & Progress Tracking Rule:**  
+> Once you're done with a phase (or sub-step) and its verification passes, **mark its `[ ]` checkbox to `[x]` directly in this file** and list any quirks, resolved dependency versions, platform gotchas, or workarounds discovered under that phase's **Discovered Quirks & Handoff Notes**, so fresh chats can pick up seamlessly without increasing context drift.
+
+### [ ] Phase 0: Platform, Toolchain & Hardware Smoke Tests
+- [ ] **0.1 Toolchain & Modpack Compile:** Verify Java 25, Gradle 9.6.0, Loom `1.17` (no `mappings` block), Minecraft `26.3`, Fabric Loader `0.19.5+`, Fabric API `0.160.7+26.3`, SVC `2.6.28+26.3`, and Sound Physics `1.5.5+26.3` compile and launch cleanly on both client and server.
+- [ ] **0.2 Apple Silicon Native & Metal Shader Test:** Verify Java 25 FFM `DisplayServicesSetBrightness`, `osascript` volume read/dip, `pmset -g batt`, `say -v Whisper`, zero-popup check, and a minimal `#version 150` post-blit shader alongside Sodium/Iris on a real MacBook.
+- [ ] **0.3 Proxmox Headless `agy` Test:** Verify `dbus-run-session` + `gnome-keyring-daemon` + `agy -p ... --output-format json --json-schema ...` auth persistence, cold-start latency, `agy usage --json`, and third-party model bucket fallback.
+- [ ] **0.4 Proxmox CUDA STT & SVC Threading Test:** Verify `faster-whisper` (`int8`) on Quadro T1000 (`< 1.3 GB` VRAM, `< 500 ms` latency), `MicrophonePacketEvent` cancel/queueing without touching server state, and `LocationalAudioChannel` playback through Sound Physics.
+- [ ] **0.5 Vanilla *Mutation* & Sawtooth PCM Test:** Verify client-side lookup of vanilla C418 *Mutation* sound stream and `-6 dBFS` 250–350 Hz procedural sawtooth playback.
+- **Exit Gate:** All 5 smoke checks pass with measured numbers before feature coding begins.
+- **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
+
+### [ ] Milestone 1: Core Skeleton, Stealth Disguise, Persistence & 54-Slot Chest Admin GUI
+- **Deliverables:** Split source-set skeleton, stealth `fabric.mod.json`/logger/keybind naming, S2C/C2S `CustomPayload` registry, persistent `WorldHorrorState` + pre-seeded `players.json` + hot-reloadable `settings.json`, and full 7-category OP-only 54-slot Chest GUI (`/sigma config` / `/so config`) including the *Player Dossiers & Live Trigger Menu*.
+- **Verification:** Non-ops see zero commands; ops can toggle/adjust any chance, pre-seed real names, and hot-reload settings in-game.
+- **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
+
+### [ ] Milestone 2: Apple Silicon macOS Bridge, Safety Restore Contract & Client Audio/Overlay Core
+- **Deliverables:** Java 25 FFM macOS controller, crash-proof restore contract + `"Reset Display & Audio Calibration"` panic keybind, 60s battery/clock telemetry, procedural 250–350 Hz sawtooth synth, distorted *Mutation* relaunch hook (`sigma_optimisation_cache.bin`), and chase/door screen vignettes + FOV zoom + HUD hide.
+- **Verification:** Simulated crash/kill -9 restores brightness & volume cleanly; sawtooth peaks at or below `-6 dBFS`; relaunch plays distorted *Mutation*.
+- **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
+
+### [ ] Milestone 3: Herobrine Entity Core, Custom Moons & Tier 1 Tension Breakers
+- **Deliverables:** Dual-state `HerobrineEntity` (Stalking regular vs. Glitched chase) ignored by all mobs + extended-distance S2C render proxy; Blood Moon (`2×` hostile mobs) & Dual Moon (dual moon sky render + `1.5×` sighting multiplier); all 7 Tier 1 Tension Breakers (including Full-Hunger Bed Break and Dank Sheep) + post-scare weighting.
+- **Verification:** All 7 tension breakers and both moons trigger cleanly via Chest GUI live menu and obey chase/finale suppression.
+- **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
+
+### [ ] Milestone 4: Tier 2 Sightings, Server-Side Horror Atmospherics & Asymmetric Paranoia
+- **Deliverables:** *From The Fog*-style sightings, **Group Stalker** sighting (visible to everyone behind target until target turns around), *Server-Side Horror* atmospheric mechanics (2×2 tunnels, redstone torches, stripped trees, painting swaps, doors/chests, flickering torches, distant mining, Phantom Footsteps), client-only real-name phantom signs/torches, fake whispers/leaves, **Twisted-Neck Player Stares**, and **Stare-Into-Real-Disconnect** (actual `"Timed Out"` server kick).
+- **Verification:** Multi-client test confirms asymmetric client-only visibility, Group Stalker turn-around despawn, and authentic `"Timed Out"` kick.
+- **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
+
+### [ ] Milestone 5: Tier 3 Chases, Black Plane / Oak Door Dimension & Punishments
+- **Deliverables:** Glitched Herobrine chase engine (unlimited step, gaze-only super speed, target-only loud cave sounds, silent SVC mic mute, ~0.4s glitch-freeze Witness vanish rule, disconnect/box-in `"Thought you could get away?"` handler), `sigma_optimisation:void_plane` **Oak Door sequence** culminating in the 250–350 Hz sawtooth + 100% brightness Signature Jumpscare, and all 3 trash-talk/dare Punishments (Punishment Chase Kill, Sky Strike, Forced Game Close -> distorted *Mutation*).
+- **Verification:** Full Oak Door dimension round-trip restores Overworld state & brightness; witness vanish pauses chase for both players; anti-cheese triggers on box-in/relog.
+- **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
+
+### [ ] Milestone 6: Proxmox SVC Voice Pipeline & Antigravity (`agy`) Director Sidecar
+- **Deliverables:** Thread-safe Fabric SVC <-> Python WebSocket bridge, Quadro T1000 CUDA `faster-whisper` + confidence/phonetic keyword filter, in-RAM 2–4s **Voice Mimicry** DSP & `LocationalAudioChannel` injection, and event-driven headless `agy` CLI Director updating per-player dossiers with 3-tier model/deterministic fallback.
+- **Verification:** Sub-second STT on T1000 (`< 1.3 GB` VRAM), zero server TPS drops during `agy -p` calls, spatial mimicry plays with Sound Physics reverb, and Tier B/C quota fallback activates cleanly on simulated quota exhaustion.
+- **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
+
+### [ ] Milestone 7: Act 3 World Corruption, Act 4 Banishment Endgame & Full SMP Soak Test
+- **Deliverables:** 72h active-player Act 3 transition + all 10 corruption effects (including anti-fly-kick safe noclip void-fall and Iris-compatible Metal `#version 150` deep-fried shader), Act 4 clues + personal Cursed Keepsakes + Herobrine Shrine Dual Blood Moon climax + cure/trophy/music disc + ~3-minute epilogue whisper, and end-to-end stealth/stability/quota soak verification.
+- **Verification:** Full 4-Act playthrough test with multiple MacBook clients, Sodium/Iris enabled, confirming zero soft-locks, zero stealth leaks, and clean post-banishment world recovery.
+- **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
