@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sigma-director"
+version = "0.1.0"
+description = "Proxmox AI Director & CUDA STT sidecar for Sigma Optimisation"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+stt = [
+    "faster-whisper>=1.1.0",
+    "torch>=2.4.0",
+    "silero-vad>=5.1",
+    "numpy>=1.26.0",
+]
+server = [
+    "websockets>=13.0",
+    "jsonschema>=4.23.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+sigma-smoke-agy = "sigma_director.smoke_agy:main"
+sigma-smoke-stt = "sigma_director.smoke_stt:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

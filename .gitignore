@@ -1,0 +1,11 @@
+.gradle/
+build/
+run/
+.idea/
+*.iml
+*.class
+director-sidecar/.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+config/sigma_optimisation_restore.json

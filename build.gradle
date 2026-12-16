@@ -1,0 +1,94 @@
+plugins {
+    id 'java'
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+loom {
+    splitEnvironmentSourceSets()
+
+    mods {
+        "sigma_optimisation" {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+
+    runs {
+        client {
+            vmArgs "--enable-native-access=ALL-UNNAMED", "-Dsigma.phase0=true"
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        name = "MaxHenkel"
+        url = "https://maven.maxhenkel.de/repository/public"
+    }
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = "Modrinth"
+                url = "https://api.modrinth.com/maven"
+            }
+        }
+        filter {
+            includeGroup "maven.modrinth"
+        }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    // Minecraft 26.3 is unobfuscated: no mappings block and no modImplementation.
+
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+    implementation "de.maxhenkel.voicechat:voicechat-api:${project.voicechat_api_version}"
+    runtimeOnly "maven.modrinth:simple-voice-chat:${project.simple_voice_chat_version}"
+    runtimeOnly "maven.modrinth:sound-physics-remastered:${project.sound_physics_version}"
+}
+
+processResources {
+    def modVersion = project.version
+    inputs.property "version", modVersion
+
+    filesMatching("fabric.mod.json") {
+        expand "version": modVersion
+    }
+}
+
+java {
+    withSourcesJar()
+
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release.set(25)
+    options.encoding = "UTF-8"
+}
+
+jar {
+    def projectName = project.name
+    inputs.property "projectName", projectName
+
+    if (file("LICENSE").exists()) {
+        from("LICENSE") {
+            rename { "${it}_${projectName}" }
+        }
+    }
+}

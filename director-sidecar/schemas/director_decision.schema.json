@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DirectorDecision",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "action",
+    "target_player",
+    "whisper_text",
+    "mimicry_source_player",
+    "intensity_delta",
+    "cooldown_seconds",
+    "dossier_updates",
+    "reasoning_summary"
+  ],
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "none",
+        "ambient_whisper",
+        "stalk_sighting",
+        "paranoia_hallucination",
+        "voice_mimicry",
+        "trigger_chase",
+        "punish_dare",
+        "act_transition"
+      ]
+    },
+    "target_player": {
+      "type": ["string", "null"]
+    },
+    "whisper_text": {
+      "type": ["string", "null"]
+    },
+    "mimicry_source_player": {
+      "type": ["string", "null"]
+    },
+    "intensity_delta": {
+      "type": "number",
+      "minimum": -1.0,
+      "maximum": 1.0
+    },
+    "cooldown_seconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 900
+    },
+    "dossier_updates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["player", "note"],
+        "properties": {
+          "player": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "reasoning_summary": {
+      "type": "string"
+    }
+  }
+}

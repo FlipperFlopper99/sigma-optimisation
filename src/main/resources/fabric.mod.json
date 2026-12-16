@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "sigma_optimisation",
+  "version": "${version}",
+  "name": "Sigma Optimisation",
+  "description": "Lightweight client & server frame-pacing, audio-buffer, and chunk-tick optimisation suite.",
+  "authors": [
+    "Sigma Optimisation Team"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.sigma.optimisation.SigmaOptimisationMod"
+    ],
+    "client": [
+      "com.sigma.optimisation.client.SigmaOptimisationClient"
+    ],
+    "voicechat": [
+      "com.sigma.optimisation.voice.SigmaVoicechatPlugin"
+    ]
+  },
+  "mixins": [
+    "sigma_optimisation.mixins.json",
+    {
+      "config": "sigma_optimisation.client.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "voicechat": ">=2.6.0"
+  }
+}
