@@ -8,7 +8,8 @@
     "ServerChunkCacheBloodMoonMixin",
     "SpawnStateBloodMoonMixin",
     "NaturalSpawnerBloodMoonMixin",
-    "LocalMobCapBloodMoonMixin"
+    "LocalMobCapBloodMoonMixin",
+    "PaintingVariantAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

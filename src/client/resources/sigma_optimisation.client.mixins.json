@@ -5,7 +5,10 @@
   "client": [
     "CameraFovMixin",
     "HudCalibrationMixin",
-    "SkyCalibrationMixin"
+    "SkyCalibrationMixin",
+    "AvatarRenderStateMixin",
+    "AvatarPoseCalibrationMixin",
+    "PlayerModelCalibrationMixin"
   ],
   "injectors": {
     "defaultRequire": 1

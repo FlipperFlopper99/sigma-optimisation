@@ -3,9 +3,11 @@ package com.sigma.optimisation.director;
 import com.sigma.optimisation.SigmaOptimisationMod;
 import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
-import com.sigma.optimisation.event.LongRangeProxyManager;
+import com.sigma.optimisation.event.AsymmetricParanoiaManager;
 import com.sigma.optimisation.event.MoonCycleManager;
 import com.sigma.optimisation.event.Tier1TensionBreakerManager;
+import com.sigma.optimisation.event.Tier2AtmosphereManager;
+import com.sigma.optimisation.event.Tier2SightingManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.network.SigmaPayloads;
 import net.minecraft.server.MinecraftServer;
@@ -15,7 +17,6 @@ import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 
 /**
  * Central registry for live horror triggers invocable from the OP 54-slot Chest GUI
@@ -51,7 +52,9 @@ public final class DirectorTriggerRegistry {
         if (id == null) {
             return new TriggerResult(false, "Unknown trigger ID.");
         }
-        if (id.getCategory() == Category.TIER_1
+        if ((id.getCategory() == Category.TIER_1
+                || id.getCategory() == Category.TIER_2
+                || id.getCategory() == Category.PARANOIA)
                 && HorrorSuppressionManager.getInstance().isSuppressedForTier1AndMoons(state)) {
             String reason = HorrorSuppressionManager.getInstance().getSuppressionReason(state);
             return new TriggerResult(false, "Suppressed " + id.getDisplayName() + ": " + reason + ".");
@@ -61,7 +64,7 @@ public final class DirectorTriggerRegistry {
         }
         TriggerHandler handler = handlers.get(id);
         if (handler == null) {
-            return recordPendingMilestoneHandler(id, targetPlayer, state, "Milestone 4-7");
+            return recordPendingMilestoneHandler(id, targetPlayer, state, "Milestone 5-7");
         }
         TriggerResult result = handler.execute(server, targetPlayer, state, settingsManager.get());
         if (result.executed() && state != null) {
@@ -134,77 +137,6 @@ public final class DirectorTriggerRegistry {
             return new TriggerResult(true, "MAC restore-all recorded (no server instance).");
         });
 
-        // S2C Paranoia / Sighting / Overlay / Sawtooth / Forced Exit payload triggers
-        registerHandler(TriggerId.T2_LONG_RANGE_SIGHTING, (server, target, state, settings) -> {
-            if (state != null) {
-                state.incrementSightingsTriggered();
-            }
-            Tier1TensionBreakerManager.getInstance()
-                    .recordHighIntensityScare(target.getUUID(), System.currentTimeMillis());
-            LongRangeProxyManager.DispatchResult dispatch =
-                    LongRangeProxyManager.getInstance().dispatchProxy(target, 42.0, 180.0, (byte) 0, 120);
-            return new TriggerResult(true, dispatch.sent()
-                    ? "Dispatched long-range sighting proxy behind " + target.getName().getString()
-                    : "Long-range sighting counter incremented (client channel inactive).");
-        });
-
-        registerHandler(TriggerId.PARANOIA_PHANTOM_SIGN, (server, target, state, settings) -> {
-            boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.ParanoiaHallucinationPayload(
-                    SigmaPayloads.ParanoiaHallucinationPayload.Kind.PHANTOM_SIGN,
-                    target.getBlockX(),
-                    target.getBlockY(),
-                    target.getBlockZ(),
-                    target.getUUID(),
-                    "I know your name.",
-                    200
-            ));
-            return new TriggerResult(true, sent
-                    ? "Sent phantom sign hallucination to " + target.getName().getString()
-                    : "Phantom sign hallucination recorded.");
-        });
-        registerHandler(TriggerId.PARANOIA_FAKE_WHISPER, (server, target, state, settings) -> {
-            boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.ParanoiaHallucinationPayload(
-                    SigmaPayloads.ParanoiaHallucinationPayload.Kind.FAKE_WHISPER,
-                    target.getBlockX(),
-                    target.getBlockY(),
-                    target.getBlockZ(),
-                    target.getUUID(),
-                    "Herobrine whispers to you: Behind you.",
-                    120
-            ));
-            return new TriggerResult(true, sent
-                    ? "Sent fake whisper hallucination to " + target.getName().getString()
-                    : "Fake whisper hallucination recorded.");
-        });
-        registerHandler(TriggerId.PARANOIA_FAKE_LEAVE, (server, target, state, settings) -> {
-            boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.ParanoiaHallucinationPayload(
-                    SigmaPayloads.ParanoiaHallucinationPayload.Kind.FAKE_LEAVE,
-                    target.getBlockX(),
-                    target.getBlockY(),
-                    target.getBlockZ(),
-                    new UUID(0L, 0L),
-                    target.getName().getString() + " left the game",
-                    120
-            ));
-            return new TriggerResult(true, sent
-                    ? "Sent fake leave hallucination to " + target.getName().getString()
-                    : "Fake leave hallucination recorded.");
-        });
-        registerHandler(TriggerId.PARANOIA_TWISTED_NECK_STARE, (server, target, state, settings) -> {
-            boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.ParanoiaHallucinationPayload(
-                    SigmaPayloads.ParanoiaHallucinationPayload.Kind.TWISTED_NECK_STARE,
-                    target.getBlockX(),
-                    target.getBlockY(),
-                    target.getBlockZ(),
-                    target.getUUID(),
-                    "",
-                    100
-            ));
-            return new TriggerResult(true, sent
-                    ? "Sent twisted-neck stare cue to " + target.getName().getString()
-                    : "Twisted-neck stare cue recorded.");
-        });
-
         registerHandler(TriggerId.T3_CHASE_OVERLAY_TEST, (server, target, state, settings) -> {
             boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.ChaseOverlayPayload(
                     true,
@@ -268,30 +200,10 @@ public final class DirectorTriggerRegistry {
         // Milestone 3 Tier 1 Tension Breakers (full gameplay handlers)
         Tier1TensionBreakerManager.getInstance().registerTriggerHandlers(this);
 
-        registerHandler(TriggerId.T2_STALK_SIGHTING, (s, t, st, cfg) -> {
-            if (st != null) st.incrementSightingsTriggered();
-            return recordPendingMilestoneHandler(TriggerId.T2_STALK_SIGHTING, t, st, "Milestone 4");
-        });
-        registerHandler(TriggerId.T2_GROUP_STALKER, (s, t, st, cfg) -> {
-            if (st != null) st.incrementSightingsTriggered();
-            return recordPendingMilestoneHandler(TriggerId.T2_GROUP_STALKER, t, st, "Milestone 4");
-        });
-        registerHandler(TriggerId.T2_TWO_BY_TWO_TUNNEL, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T2_TWO_BY_TWO_TUNNEL, t, st, "Milestone 4"));
-        registerHandler(TriggerId.T2_REDSTONE_TORCH, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T2_REDSTONE_TORCH, t, st, "Milestone 4"));
-        registerHandler(TriggerId.T2_STRIPPED_TREE, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T2_STRIPPED_TREE, t, st, "Milestone 4"));
-        registerHandler(TriggerId.T2_PAINTING_SWAP, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T2_PAINTING_SWAP, t, st, "Milestone 4"));
-        registerHandler(TriggerId.T2_DOOR_CHEST_TAMPER, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T2_DOOR_CHEST_TAMPER, t, st, "Milestone 4"));
-        registerHandler(TriggerId.T2_FLICKERING_TORCH, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T2_FLICKERING_TORCH, t, st, "Milestone 4"));
-        registerHandler(TriggerId.T2_PHANTOM_FOOTSTEPS, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T2_PHANTOM_FOOTSTEPS, t, st, "Milestone 4"));
-        registerHandler(TriggerId.PARANOIA_STARE_DISCONNECT, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.PARANOIA_STARE_DISCONNECT, t, st, "Milestone 4"));
+        // Milestone 4 Tier 2 Sightings, Server-Side Horror Atmospherics & Asymmetric Paranoia
+        Tier2SightingManager.getInstance().registerTriggerHandlers(this);
+        Tier2AtmosphereManager.getInstance().registerTriggerHandlers(this);
+        AsymmetricParanoiaManager.getInstance().registerTriggerHandlers(this);
 
         registerHandler(TriggerId.T3_SIGNATURE_CHASE, (s, t, st, cfg) -> {
             if (st != null) st.incrementChasesTriggered();
@@ -393,6 +305,7 @@ public final class DirectorTriggerRegistry {
         T2_PHANTOM_FOOTSTEPS("t2_phantom_footsteps", "Phantom Footsteps", Category.TIER_2, true),
 
         PARANOIA_PHANTOM_SIGN("paranoia_phantom_sign", "Phantom Sign", Category.PARANOIA, true),
+        PARANOIA_PHANTOM_TORCH("paranoia_phantom_torch", "Phantom Redstone Torch", Category.PARANOIA, true),
         PARANOIA_FAKE_WHISPER("paranoia_fake_whisper", "Fake Whisper", Category.PARANOIA, true),
         PARANOIA_FAKE_LEAVE("paranoia_fake_leave", "Fake Leave", Category.PARANOIA, true),
         PARANOIA_TWISTED_NECK_STARE("paranoia_twisted_neck", "Twisted-Neck Player Stare", Category.PARANOIA, true),

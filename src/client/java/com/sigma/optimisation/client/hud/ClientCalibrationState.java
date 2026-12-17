@@ -1,16 +1,19 @@
 package com.sigma.optimisation.client.hud;
 
 import com.sigma.optimisation.network.SigmaPayloads;
+import net.minecraft.util.Mth;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Thread-safe client state holder for display calibration, vignette pacing,
- * fallback display dimming, and transient frame-pacing cues received from the server.
+ * fallback display dimming, avatar head-pose calibration, and transient frame-pacing cues.
  */
 public final class ClientCalibrationState {
     public static final float MIN_FOV_MULTIPLIER = 0.45f;
@@ -23,6 +26,7 @@ public final class ClientCalibrationState {
     private static volatile AudioPulseState audioPulseState = AudioPulseState.INACTIVE;
     private static volatile String pendingExitReason = "";
     private static final List<TransientCue> transientCues = Collections.synchronizedList(new ArrayList<>());
+    private static final Map<UUID, HeadPoseCue> headPoseCues = new ConcurrentHashMap<>();
 
     private static volatile int proxyRemainingTicks = 0;
     private static volatile int edgeRemainingTicks = 0;
@@ -36,9 +40,17 @@ public final class ClientCalibrationState {
     }
 
     public static void updateProxyRender(SigmaPayloads.LongRangeSightingPayload payload) {
-        if (payload == null || !payload.active()) {
+        if (payload == null) {
             proxyState = ProxyRenderState.INACTIVE;
             proxyRemainingTicks = 0;
+            return;
+        }
+        if (!payload.active()) {
+            int targetId = payload.sightingId();
+            if (targetId <= 0 || proxyState.proxyId() == targetId) {
+                proxyState = ProxyRenderState.INACTIVE;
+                proxyRemainingTicks = 0;
+            }
             return;
         }
         proxyRemainingTicks = payload.durationTicks();
@@ -61,7 +73,15 @@ public final class ClientCalibrationState {
         }
         if (payload.kind() == SigmaPayloads.ParanoiaHallucinationPayload.Kind.CLEAR_ALL) {
             transientCues.clear();
+            headPoseCues.clear();
             return;
+        }
+        if (payload.kind() == SigmaPayloads.ParanoiaHallucinationPayload.Kind.TWISTED_NECK_STARE
+                && payload.subjectPlayerUuid() != null
+                && !payload.subjectPlayerUuid().equals(new UUID(0L, 0L))) {
+            int ticks = Math.max(10, payload.durationTicks());
+            float rollSign = (payload.subjectPlayerUuid().getLeastSignificantBits() & 1L) == 0L ? 1.0f : -1.0f;
+            headPoseCues.put(payload.subjectPlayerUuid(), new HeadPoseCue(payload.subjectPlayerUuid(), ticks, 0, rollSign));
         }
         synchronized (transientCues) {
             if (transientCues.size() >= MAX_TRANSIENT_CUES) {
@@ -200,6 +220,24 @@ public final class ClientCalibrationState {
                 }
             }
         }
+        if (!headPoseCues.isEmpty()) {
+            Iterator<Map.Entry<UUID, HeadPoseCue>> it = headPoseCues.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<UUID, HeadPoseCue> entry = it.next();
+                HeadPoseCue cur = entry.getValue();
+                int nextRemaining = cur.remainingTicks() - 1;
+                if (nextRemaining <= 0) {
+                    it.remove();
+                } else {
+                    entry.setValue(new HeadPoseCue(
+                            cur.subjectUuid(),
+                            nextRemaining,
+                            cur.elapsedTicks() + 1,
+                            cur.rollSign()
+                    ));
+                }
+            }
+        }
     }
 
     public static void resetAll() {
@@ -213,7 +251,49 @@ public final class ClientCalibrationState {
         flashEndEpochMs = 0L;
         pendingExitReason = "";
         transientCues.clear();
+        headPoseCues.clear();
         clearFallbackBrightness();
+    }
+
+    public static HeadPoseCue getActiveHeadPoseCue(UUID subjectUuid) {
+        return subjectUuid != null ? headPoseCues.get(subjectUuid) : null;
+    }
+
+    public static boolean isHeadPoseLockActive(UUID subjectUuid) {
+        return subjectUuid != null && headPoseCues.containsKey(subjectUuid);
+    }
+
+    /**
+     * Computes unclamped relative head yaw, pitch, and tilted neck roll (radians)
+     * so the subject's head locks directly onto the local viewer regardless of body facing.
+     */
+    public static HeadPoseAngles computeHeadLockAngles(
+            double subjectEyeX,
+            double subjectEyeY,
+            double subjectEyeZ,
+            float subjectBodyRotDeg,
+            double viewerEyeX,
+            double viewerEyeY,
+            double viewerEyeZ,
+            float ageTicks,
+            float rollSign
+    ) {
+        double dx = viewerEyeX - subjectEyeX;
+        double dy = viewerEyeY - subjectEyeY;
+        double dz = viewerEyeZ - subjectEyeZ;
+        double horiz = Math.hypot(dx, dz);
+        if (horiz < 1.0E-4 && Math.abs(dy) < 1.0E-4) {
+            return new HeadPoseAngles(0.0f, 0.0f, 0.0f);
+        }
+        float worldYawDeg = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float relYawDeg = Mth.wrapDegrees(worldYawDeg - subjectBodyRotDeg);
+        float pitchDeg = (float) (-Math.toDegrees(Math.atan2(dy, Math.max(1.0E-4, horiz))));
+        pitchDeg = clamp(pitchDeg, -85.0f, 85.0f);
+
+        float sign = rollSign < 0.0f ? -1.0f : 1.0f;
+        float twitch = Mth.sin(ageTicks * 1.9f) * 0.045f;
+        float rollRad = sign * 0.44f + twitch; // ~25 degrees cocked head + subtle tremor
+        return new HeadPoseAngles(relYawDeg, pitchDeg, rollRad);
     }
 
     public static float getRedVignetteAlpha() {
@@ -388,5 +468,20 @@ public final class ClientCalibrationState {
     ) {
         public static final AudioPulseState INACTIVE =
                 new AudioPulseState(false, 0.0f, 0.0f, 0, 0.0f, false, (byte) 0);
+    }
+
+    public record HeadPoseCue(
+            UUID subjectUuid,
+            int remainingTicks,
+            int elapsedTicks,
+            float rollSign
+    ) {
+    }
+
+    public record HeadPoseAngles(
+            float relYawDeg,
+            float pitchDeg,
+            float rollRad
+    ) {
     }
 }

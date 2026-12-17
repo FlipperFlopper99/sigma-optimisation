@@ -55,6 +55,7 @@ public class HerobrineEntity extends CalibrationFigureEntity {
     private int ageTicks = 0;
     private boolean vanishOnLook = false;
     private int lookedAtTicks = 0;
+    private double proximityVanishDistance = 0.0;
 
     public HerobrineEntity(EntityType<? extends HerobrineEntity> entityType, Level level) {
         super(entityType, level);
@@ -133,6 +134,14 @@ public class HerobrineEntity extends CalibrationFigureEntity {
         this.vanishOnLook = vanishOnLook;
     }
 
+    public double getProximityVanishDistance() {
+        return proximityVanishDistance;
+    }
+
+    public void setProximityVanishDistance(double proximityVanishDistance) {
+        this.proximityVanishDistance = Math.max(0.0, proximityVanishDistance);
+    }
+
     @Override
     protected void customServerAiStep(ServerLevel level) {
         super.customServerAiStep(level);
@@ -157,6 +166,10 @@ public class HerobrineEntity extends CalibrationFigureEntity {
 
         if (behaviorState == BehaviorState.STALKING) {
             this.getNavigation().stop();
+            if (proximityVanishDistance > 0.0 && this.distanceToSqr(target) <= proximityVanishDistance * proximityVanishDistance) {
+                vanishWithSmoke(level);
+                return;
+            }
             if (vanishOnLook && isPlayerLookingAtEntity(
                     target.getEyePosition(),
                     target.getLookAngle(),
@@ -166,18 +179,7 @@ public class HerobrineEntity extends CalibrationFigureEntity {
             )) {
                 lookedAtTicks++;
                 if (lookedAtTicks >= 4) {
-                    level.sendParticles(
-                            ParticleTypes.LARGE_SMOKE,
-                            this.getX(),
-                            this.getY() + 1.0,
-                            this.getZ(),
-                            10,
-                            0.25,
-                            0.55,
-                            0.25,
-                            0.02
-                    );
-                    this.discard();
+                    vanishWithSmoke(level);
                 }
             } else {
                 lookedAtTicks = 0;
@@ -266,6 +268,21 @@ public class HerobrineEntity extends CalibrationFigureEntity {
         super.onRemoval(reason);
     }
 
+    private void vanishWithSmoke(ServerLevel level) {
+        level.sendParticles(
+                ParticleTypes.LARGE_SMOKE,
+                this.getX(),
+                this.getY() + 1.0,
+                this.getZ(),
+                12,
+                0.28,
+                0.60,
+                0.28,
+                0.02
+        );
+        this.discard();
+    }
+
     @Override
     protected void addAdditionalSaveData(ValueOutput output) {
         super.addAdditionalSaveData(output);
@@ -276,6 +293,7 @@ public class HerobrineEntity extends CalibrationFigureEntity {
         output.putInt("MaxLifetimeTicks", maxLifetimeTicks);
         output.putInt("AgeTicks", ageTicks);
         output.putBoolean("VanishOnLook", vanishOnLook);
+        output.putDouble("ProximityVanishDistance", proximityVanishDistance);
     }
 
     @Override
@@ -300,5 +318,6 @@ public class HerobrineEntity extends CalibrationFigureEntity {
         this.maxLifetimeTicks = input.getIntOr("MaxLifetimeTicks", -1);
         this.ageTicks = Math.max(0, input.getIntOr("AgeTicks", 0));
         this.vanishOnLook = input.getBooleanOr("VanishOnLook", false);
+        this.proximityVanishDistance = Math.max(0.0, input.getDoubleOr("ProximityVanishDistance", 0.0));
     }
 }

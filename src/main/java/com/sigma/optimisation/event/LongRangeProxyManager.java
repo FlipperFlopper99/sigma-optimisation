@@ -2,6 +2,7 @@ package com.sigma.optimisation.event;
 
 import com.sigma.optimisation.director.HorrorSuppressionManager;
 import com.sigma.optimisation.director.WorldHorrorState;
+import com.sigma.optimisation.entity.HerobrineEntity;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.network.SigmaPayloads;
 import net.minecraft.core.BlockPos;
@@ -22,6 +23,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class LongRangeProxyManager {
     private static final LongRangeProxyManager INSTANCE = new LongRangeProxyManager();
+    private static final double PROXY_GAZE_VANISH_DOT = 0.985;
+    private static final double PROXY_GAZE_MAX_RANGE = 160.0;
+    private static final int PROXY_GAZE_TICKS_REQUIRED = 6;
 
     private final AtomicInteger sequence = new AtomicInteger(1);
     private final Map<UUID, ActiveProxy> activeProxies = new ConcurrentHashMap<>();
@@ -33,12 +37,27 @@ public final class LongRangeProxyManager {
         return INSTANCE;
     }
 
+    public int nextSightingId() {
+        return sequence.getAndIncrement();
+    }
+
     public DispatchResult dispatchProxy(
             ServerPlayer target,
             double distanceBlocks,
             double angleOffsetDegrees,
             byte variant,
             int durationTicks
+    ) {
+        return dispatchProxy(target, distanceBlocks, angleOffsetDegrees, variant, durationTicks, false);
+    }
+
+    public DispatchResult dispatchProxy(
+            ServerPlayer target,
+            double distanceBlocks,
+            double angleOffsetDegrees,
+            byte variant,
+            int durationTicks,
+            boolean vanishOnGaze
     ) {
         if (target == null) {
             return new DispatchResult(false, 0, Vec3.ZERO);
@@ -69,34 +88,62 @@ public final class LongRangeProxyManager {
         double py = resolveStandingY(level, px, target.getY(), pz);
 
         float yaw = (float) (Math.toDegrees(Math.atan2(target.getZ() - pz, target.getX() - px)) - 90.0);
-        int id = sequence.getAndIncrement();
+        return dispatchProxyAt(target, nextSightingId(), px, py, pz, yaw, variant, durationTicks, vanishOnGaze);
+    }
+
+    public DispatchResult dispatchProxyAt(
+            ServerPlayer viewer,
+            int sightingId,
+            double x,
+            double y,
+            double z,
+            float yaw,
+            byte variant,
+            int durationTicks,
+            boolean vanishOnGaze
+    ) {
+        if (viewer == null) {
+            return new DispatchResult(false, 0, Vec3.ZERO);
+        }
+        int id = sightingId > 0 ? sightingId : nextSightingId();
         int clampedDuration = Math.max(10, Math.min(2_400, durationTicks));
 
-        boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.LongRangeSightingPayload(
+        boolean sent = ServerNetworkHandler.send(viewer, new SigmaPayloads.LongRangeSightingPayload(
                 true,
                 id,
-                px,
-                py,
-                pz,
+                x,
+                y,
+                z,
                 yaw,
                 0.0f,
                 variant,
                 clampedDuration
         ));
 
-        long expiresAtTick = level.getGameTime() + clampedDuration;
-        activeProxies.put(target.getUUID(), new ActiveProxy(id, px, py, pz, expiresAtTick));
-        return new DispatchResult(sent, id, new Vec3(px, py, pz));
+        long expiresAtTick = viewer.level().getGameTime() + clampedDuration;
+        activeProxies.put(viewer.getUUID(), new ActiveProxy(id, x, y, z, expiresAtTick, vanishOnGaze, 0));
+        return new DispatchResult(sent, id, new Vec3(x, y, z));
     }
 
     public boolean clearProxy(ServerPlayer target) {
+        return clearProxy(target, 0);
+    }
+
+    public boolean clearProxy(ServerPlayer target, int expectedSightingId) {
         if (target == null) {
             return false;
         }
-        activeProxies.remove(target.getUUID());
+        if (expectedSightingId > 0) {
+            ActiveProxy current = activeProxies.get(target.getUUID());
+            if (current != null && current.id() == expectedSightingId) {
+                activeProxies.remove(target.getUUID(), current);
+            }
+        } else {
+            activeProxies.remove(target.getUUID());
+        }
         return ServerNetworkHandler.send(target, new SigmaPayloads.LongRangeSightingPayload(
                 false,
-                0,
+                expectedSightingId,
                 0.0,
                 0.0,
                 0.0,
@@ -145,8 +192,40 @@ public final class LongRangeProxyManager {
         while (it.hasNext()) {
             Map.Entry<UUID, ActiveProxy> entry = it.next();
             ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
-            if (player == null || nowTick >= entry.getValue().expiresAtGameTime()) {
+            ActiveProxy proxy = entry.getValue();
+            if (player == null || !player.isAlive() || nowTick >= proxy.expiresAtGameTime()) {
                 it.remove();
+                continue;
+            }
+            if (proxy.vanishOnGaze()) {
+                Vec3 proxyEye = new Vec3(proxy.x(), proxy.y() + 1.62, proxy.z());
+                if (HerobrineEntity.isPlayerLookingAtEntity(
+                        player.getEyePosition(),
+                        player.getLookAngle(),
+                        proxyEye,
+                        PROXY_GAZE_VANISH_DOT,
+                        PROXY_GAZE_MAX_RANGE
+                )) {
+                    int nextTicks = proxy.lookedAtTicks() + 1;
+                    if (nextTicks >= PROXY_GAZE_TICKS_REQUIRED) {
+                        it.remove();
+                        ServerNetworkHandler.send(player, new SigmaPayloads.LongRangeSightingPayload(
+                                false,
+                                proxy.id(),
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0f,
+                                0.0f,
+                                (byte) 0,
+                                0
+                        ));
+                    } else {
+                        entry.setValue(proxy.withLookedAtTicks(nextTicks));
+                    }
+                } else if (proxy.lookedAtTicks() > 0) {
+                    entry.setValue(proxy.withLookedAtTicks(0));
+                }
             }
         }
     }
@@ -155,7 +234,7 @@ public final class LongRangeProxyManager {
         activeProxies.clear();
     }
 
-    private static double resolveStandingY(ServerLevel level, double x, double referenceY, double z) {
+    public static double resolveStandingY(ServerLevel level, double x, double referenceY, double z) {
         if (level == null) {
             return referenceY;
         }
@@ -167,8 +246,7 @@ public final class LongRangeProxyManager {
             return referenceY;
         }
         int baseY = (int) Math.floor(referenceY);
-        int bestDy = Integer.MAX_VALUE;
-        for (int offset = 0; offset <= 8; offset++) {
+        for (int offset = 0; offset <= 10; offset++) {
             int[] candidates = offset == 0 ? new int[]{baseY} : new int[]{baseY + offset, baseY - offset};
             for (int y : candidates) {
                 if (y <= level.getMinY() + 1 || y >= level.getMaxY() - 2) {
@@ -179,8 +257,7 @@ public final class LongRangeProxyManager {
                 boolean bodyClear = level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
                 boolean headClear = level.getBlockState(pos.above()).getCollisionShape(level, pos.above()).isEmpty();
                 if (floorSolid && bodyClear && headClear) {
-                    bestDy = y;
-                    return bestDy;
+                    return y;
                 }
             }
         }
@@ -190,6 +267,17 @@ public final class LongRangeProxyManager {
     public record DispatchResult(boolean sent, int sightingId, Vec3 position) {
     }
 
-    private record ActiveProxy(int id, double x, double y, double z, long expiresAtGameTime) {
+    private record ActiveProxy(
+            int id,
+            double x,
+            double y,
+            double z,
+            long expiresAtGameTime,
+            boolean vanishOnGaze,
+            int lookedAtTicks
+    ) {
+        ActiveProxy withLookedAtTicks(int nextTicks) {
+            return new ActiveProxy(id, x, y, z, expiresAtGameTime, vanishOnGaze, nextTicks);
+        }
     }
 }

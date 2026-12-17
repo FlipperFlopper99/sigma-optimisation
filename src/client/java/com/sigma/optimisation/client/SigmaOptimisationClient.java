@@ -13,6 +13,7 @@ import com.sigma.optimisation.client.macos.ClientTelemetryScheduler;
 import com.sigma.optimisation.client.macos.MacNativeBridge;
 import com.sigma.optimisation.client.network.ClientNetworkHandler;
 import com.sigma.optimisation.client.render.CalibrationFigureRenderer;
+import com.sigma.optimisation.client.render.ClientTransientBlockManager;
 import com.sigma.optimisation.client.render.FarProxyRenderer;
 import com.sigma.optimisation.client.render.Phase0ShaderProbe;
 import com.sigma.optimisation.client.render.SkyLunarCalibration;
@@ -88,6 +89,7 @@ public class SigmaOptimisationClient implements ClientModInitializer {
             AudioCacheCalibrationHook.cancelActivePlayback();
             ProceduralSawtoothSynth.stopAllActivePlayback();
             ClientCalibrationState.resetAll();
+            ClientTransientBlockManager.clearAll(client);
             macBridge.restoreBaseline(restoreSnapshotPath);
             macBridge.shutdown();
         });
@@ -97,6 +99,7 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                 executeRestoreCalibration(client);
             }
             ClientCalibrationState.tick();
+            ClientTransientBlockManager.tick(client);
             AudioCacheCalibrationHook.onClientTick(client, cacheFlagPath);
             ForcedExitController.tick(client);
         });
@@ -112,6 +115,7 @@ public class SigmaOptimisationClient implements ClientModInitializer {
         AudioCacheCalibrationHook.cancelActivePlayback();
         ProceduralSawtoothSynth.stopAllActivePlayback();
         ClientCalibrationState.resetAll();
+        ClientTransientBlockManager.clearAll(client);
         Phase0ShaderProbe.setMode(Phase0ShaderProbe.Mode.OFF);
         macBridge.restoreBaseline(restoreSnapshotPath);
         if (client != null) {
@@ -251,10 +255,50 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                             context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Far-plane proxy render cleared."));
                             return Command.SINGLE_SUCCESS;
                         })))
+                .then(ClientCommands.literal("cue")
+                        .then(ClientCommands.literal("sign").executes(context -> applyDevBlockCue(
+                                context.getSource(),
+                                SigmaPayloads.ParanoiaHallucinationPayload.Kind.PHANTOM_SIGN,
+                                "Calibration\nMarker\nActive\n")))
+                        .then(ClientCommands.literal("torch").executes(context -> applyDevBlockCue(
+                                context.getSource(),
+                                SigmaPayloads.ParanoiaHallucinationPayload.Kind.PHANTOM_TORCH,
+                                "")))
+                        .then(ClientCommands.literal("clear").executes(context -> {
+                            ClientTransientBlockManager.clearAll(Minecraft.getInstance());
+                            ClientCalibrationState.applyTransientCue(new SigmaPayloads.ParanoiaHallucinationPayload(
+                                    SigmaPayloads.ParanoiaHallucinationPayload.Kind.CLEAR_ALL, 0, 0, 0, null, "", 0));
+                            context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Cleared transient client markers."));
+                            return Command.SINGLE_SUCCESS;
+                        })))
                 .then(ClientCommands.literal("restore").executes(context -> {
                     executeRestoreCalibration(Minecraft.getInstance());
                     return Command.SINGLE_SUCCESS;
                 }));
+    }
+
+    private static int applyDevBlockCue(
+            FabricClientCommandSource source,
+            SigmaPayloads.ParanoiaHallucinationPayload.Kind kind,
+            String text
+    ) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return 0;
+        }
+        Vec3 look = mc.player.getLookAngle();
+        double len = Math.hypot(look.x, look.z);
+        double fx = len < 1.0E-4 ? 0.0 : look.x / len;
+        double fz = len < 1.0E-4 ? 1.0 : look.z / len;
+        int bx = (int) Math.floor(mc.player.getX() + fx * 4.0);
+        int by = mc.player.getBlockY();
+        int bz = (int) Math.floor(mc.player.getZ() + fz * 4.0);
+        SigmaPayloads.ParanoiaHallucinationPayload payload = new SigmaPayloads.ParanoiaHallucinationPayload(
+                kind, bx, by, bz, mc.player.getUUID(), text, 160);
+        ClientCalibrationState.applyTransientCue(payload);
+        ClientTransientBlockManager.applyPayload(mc, payload);
+        source.sendFeedback(Component.literal("[SigmaOptimisation] Placed transient client marker at (" + bx + ", " + by + ", " + bz + ")."));
+        return Command.SINGLE_SUCCESS;
     }
 
     private static int applyDevSkyMode(FabricClientCommandSource source, byte skyMode, String label) {
