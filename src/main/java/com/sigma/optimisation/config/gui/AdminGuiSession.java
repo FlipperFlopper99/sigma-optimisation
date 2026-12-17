@@ -5,6 +5,7 @@ import com.sigma.optimisation.config.PlayerRegistry;
 import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
 import com.sigma.optimisation.director.ActivePlayerEvaluator;
+import com.sigma.optimisation.director.AiDirectorCoordinator;
 import com.sigma.optimisation.director.DirectorTriggerRegistry;
 import com.sigma.optimisation.director.HorrorAct;
 import com.sigma.optimisation.director.MoonMode;
@@ -655,7 +656,7 @@ public final class AdminGuiSession {
                 "Hard safety cap: never exceeds -6.0 dBFS");
 
         SigmaVoicechatPlugin.Stats svcStats = SigmaVoicechatPlugin.getInstance().getStats();
-        bind(container, CONTENT_SLOTS[idx], AdminGuiItemBuilder.of(Items.SCULK_SENSOR)
+        bind(container, CONTENT_SLOTS[idx++], AdminGuiItemBuilder.of(Items.SCULK_SENSOR)
                         .name("SVC Pipeline Live Status", svcStats.apiReady() ? ChatFormatting.GREEN : ChatFormatting.YELLOW, true)
                         .line("API Ready: " + yesNo(svcStats.apiReady()), ChatFormatting.AQUA)
                         .line("Queue: " + svcStats.queueDepth() + "/" + SigmaVoicechatPlugin.CAPTURE_QUEUE_CAPACITY, ChatFormatting.GRAY)
@@ -663,6 +664,27 @@ public final class AdminGuiSession {
                         .line("Muted Speakers: " + svcStats.mutedCount() + " | Cancelled: " + svcStats.cancelledPackets(), ChatFormatting.GRAY)
                         .build(),
                 click -> ClickOutcome.refresh());
+
+        AiDirectorCoordinator.StatusSnapshot aiStatus = AiDirectorCoordinator.getInstance().getStatusSnapshot();
+        bind(container, CONTENT_SLOTS[idx], AdminGuiItemBuilder.of(Items.OBSERVER)
+                        .name("AI Director Sidecar Status", aiStatus.connected() ? ChatFormatting.GREEN : ChatFormatting.YELLOW, true)
+                        .line("Connected: " + yesNo(aiStatus.connected()) + " | Running: " + yesNo(aiStatus.clientRunning()), ChatFormatting.AQUA)
+                        .line("Tier: " + aiStatus.activeTier().getDisplayName(), ChatFormatting.LIGHT_PURPLE)
+                        .line("Model: " + (aiStatus.activeModel().isBlank() ? "deterministic-java" : aiStatus.activeModel()), ChatFormatting.GRAY)
+                        .line("STT: " + aiStatus.sttBackend() + " (ready=" + yesNo(aiStatus.sttReady())
+                                + String.format(Locale.ROOT, ", %.1fms", aiStatus.lastSttMs()) + ")", ChatFormatting.GRAY)
+                        .line("Mimicry Clips: " + aiStatus.mimicryTotalClips()
+                                + " across " + aiStatus.mimicryBufferedSpeakers() + " speaker(s)", ChatFormatting.GRAY)
+                        .line(server != null ? "Click to wake Director now" : "Click to refresh", ChatFormatting.YELLOW)
+                        .glint(aiStatus.connected())
+                        .build(),
+                click -> {
+                    if (server != null) {
+                        String outcome = AiDirectorCoordinator.getInstance().triggerDirectorWake(server, "manual_gui", "", false);
+                        return ClickOutcome.refreshWithMessage(msg(outcome, ChatFormatting.AQUA));
+                    }
+                    return ClickOutcome.refresh();
+                });
     }
 
     private void renderCat7Dossiers(SimpleContainer container) {

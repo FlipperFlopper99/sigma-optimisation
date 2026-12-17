@@ -4,6 +4,7 @@ import com.sigma.optimisation.SigmaOptimisationMod;
 import com.sigma.optimisation.config.PlayerRegistry;
 import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
+import com.sigma.optimisation.director.AiDirectorCoordinator;
 import com.sigma.optimisation.director.DirectorTriggerRegistry;
 import com.sigma.optimisation.director.HorrorSuppressionManager;
 import com.sigma.optimisation.director.WorldHorrorState;
@@ -581,6 +582,7 @@ public final class VoidPlaneManager {
                 : null;
         teleportToSavedOrOverworld(server, target, saved);
         restorePostSequenceControls(target, session.playerUuid, settings);
+        AiDirectorCoordinator.getInstance().onChaseEnded(server, session.playerUuid, "oak_door_complete");
     }
 
     private static void teleportToSavedOrOverworld(

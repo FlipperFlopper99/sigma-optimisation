@@ -5,6 +5,7 @@ import com.sigma.optimisation.config.PlayerRegistry;
 import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
 import com.sigma.optimisation.director.ActivePlayerEvaluator;
+import com.sigma.optimisation.director.AiDirectorCoordinator;
 import com.sigma.optimisation.director.HorrorAct;
 import com.sigma.optimisation.director.HorrorSuppressionManager;
 import com.sigma.optimisation.director.WorldHorrorState;
@@ -23,9 +24,11 @@ import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.network.SigmaPayloads;
 import com.sigma.optimisation.sound.SigmaSounds;
 import com.sigma.optimisation.voice.SigmaVoicechatPlugin;
+import com.sigma.optimisation.voice.VoiceMimicryManager;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
@@ -59,6 +62,16 @@ public class SigmaOptimisationMod implements ModInitializer {
         VoidPlaneManager.getInstance().register();
         SigmaCommands.register();
 
+        SettingsManager.getInstance().addReloadListener(settings ->
+                AiDirectorCoordinator.getInstance().onSettingsReloaded(settings));
+
+        ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
+            MinecraftServer server = sender != null ? sender.level().getServer() : null;
+            if (server != null && message != null) {
+                AiDirectorCoordinator.getInstance().onChatMessage(server, sender, message.signedContent());
+            }
+        });
+
         ServerLifecycleEvents.SERVER_STARTING.register(server -> {
             SettingsManager.getInstance().loadOrCreate();
             PlayerRegistry.getInstance().loadOrCreate();
@@ -73,11 +86,14 @@ public class SigmaOptimisationMod implements ModInitializer {
             Tier3ChaseManager.getInstance().reset();
             VoidPlaneManager.getInstance().reset();
             Tier3PunishmentManager.getInstance().reset();
+            VoiceMimicryManager.getInstance().reset();
+            AiDirectorCoordinator.getInstance().reset();
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             WorldHorrorState state = WorldHorrorState.get(server);
             boolean voidPlaneReady = server.getLevel(VoidPlaneManager.VOID_PLANE_KEY) != null;
+            AiDirectorCoordinator.getInstance().start(server);
             LOGGER.info(
                     "[SigmaOptimisation] World state ready: act={} moon={} dossiers={}",
                     state.getCurrentAct().getId(),
@@ -92,6 +108,8 @@ public class SigmaOptimisationMod implements ModInitializer {
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            AiDirectorCoordinator.getInstance().stop();
+            VoiceMimicryManager.getInstance().reset();
             HorrorSuppressionManager.getInstance().reset();
             MoonCycleManager.getInstance().reset();
             LongRangeProxyManager.getInstance().reset();
@@ -137,6 +155,7 @@ public class SigmaOptimisationMod implements ModInitializer {
             Tier2SightingManager.getInstance().onPlayerDisconnect(server, uuid);
             Tier2AtmosphereManager.getInstance().onPlayerDisconnect(uuid);
             AsymmetricParanoiaManager.getInstance().onPlayerDisconnect(server, uuid);
+            AiDirectorCoordinator.getInstance().onPlayerDisconnect(uuid);
         });
 
         ServerTickEvents.END_SERVER_TICK.register(SigmaOptimisationMod::onEndServerTick);
@@ -176,6 +195,7 @@ public class SigmaOptimisationMod implements ModInitializer {
         Tier1TensionBreakerManager.getInstance().tickAutomatedDirector(server, state, settings);
         Tier2DirectorManager.getInstance().tickAutomatedDirector(server, state, settings);
         Tier3ChaseManager.getInstance().tickAutomatedDirector(server, state, settings);
+        AiDirectorCoordinator.getInstance().tickOneSecond(server, state, settings);
 
         if (settings.core.masterEnabled
                 && settings.core.autoActProgression

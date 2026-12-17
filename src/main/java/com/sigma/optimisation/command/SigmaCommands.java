@@ -14,6 +14,7 @@ import com.sigma.optimisation.config.SigmaSettings;
 import com.sigma.optimisation.config.gui.AdminGuiPage;
 import com.sigma.optimisation.config.gui.SigmaConfigGui;
 import com.sigma.optimisation.director.ActivePlayerEvaluator;
+import com.sigma.optimisation.director.AiDirectorCoordinator;
 import com.sigma.optimisation.director.DirectorTriggerRegistry;
 import com.sigma.optimisation.director.HorrorAct;
 import com.sigma.optimisation.director.HorrorSuppressionManager;
@@ -172,6 +173,13 @@ public final class SigmaCommands {
                                                 .executes(context -> executeEntitySpawn(context, EntityArgument.getPlayer(context, "player"))))))
                         .then(Commands.literal("clear")
                                 .executes(SigmaCommands::executeEntityClear)))
+                .then(Commands.literal("director")
+                        .then(Commands.literal("status").executes(SigmaCommands::executeDirectorStatus))
+                        .then(Commands.literal("wake")
+                                .executes(context -> executeDirectorWake(context, "manual"))
+                                .then(Commands.argument("reason", StringArgumentType.word())
+                                        .executes(context -> executeDirectorWake(context, StringArgumentType.getString(context, "reason")))))
+                        .then(Commands.literal("reconnect").executes(SigmaCommands::executeDirectorReconnect)))
                 .then(Commands.literal("smoke")
                         .then(Commands.literal("svc")
                                 .then(Commands.literal("status").executes(SigmaCommands::executeSvcStatus))
@@ -198,7 +206,7 @@ public final class SigmaCommands {
         }
         String msg = String.format(
                 Locale.ROOT,
-                "[SigmaOptimisation] Active (master=%s, dossiers=%d%s). Subcommands: config | config reload | state | act set | dossier | trigger | smoke svc",
+                "[SigmaOptimisation] Active (master=%s, dossiers=%d%s). Subcommands: config | config reload | state | act set | dossier | trigger | director | smoke svc",
                 settings.core.masterEnabled,
                 PlayerRegistry.getInstance().getAllDossiers().size(),
                 stateSuffix
@@ -234,6 +242,7 @@ public final class SigmaCommands {
     private static int executeReload(CommandContext<CommandSourceStack> context) {
         SigmaSettings reloaded = SettingsManager.getInstance().reload();
         PlayerRegistry.getInstance().reload();
+        AiDirectorCoordinator.getInstance().onSettingsReloaded(reloaded);
         MinecraftServer server = context.getSource().getServer();
         if (server != null) {
             WorldHorrorState state = WorldHorrorState.get(server);
@@ -558,6 +567,51 @@ public final class SigmaCommands {
         context.getSource().sendSuccess(
                 () -> Component.literal("[SigmaOptimisation] Playing spatial calibration tone 6 blocks behind player."),
                 false
+        );
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static int executeDirectorStatus(CommandContext<CommandSourceStack> context) {
+        AiDirectorCoordinator.StatusSnapshot status = AiDirectorCoordinator.getInstance().getStatusSnapshot();
+        context.getSource().sendSuccess(
+                () -> Component.literal(String.format(
+                        Locale.ROOT,
+                        "[SigmaOptimisation] Director sidecar: connected=%s running=%s tier=%s model=%s stt=%s(ready=%s, %.1fms) mimicryClips=%d/%d chunks=%d triggers=%d decisions=%d url=%s%s",
+                        status.connected(),
+                        status.clientRunning(),
+                        status.activeTier().getWireId(),
+                        status.activeModel(),
+                        status.sttBackend(),
+                        status.sttReady(),
+                        status.lastSttMs(),
+                        status.mimicryTotalClips(),
+                        status.mimicryBufferedSpeakers(),
+                        status.sentAudioChunks(),
+                        status.receivedTriggers(),
+                        status.receivedDecisions(),
+                        status.url(),
+                        status.lastError().isBlank() ? "" : " err=" + status.lastError()
+                )),
+                false
+        );
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static int executeDirectorWake(CommandContext<CommandSourceStack> context, String reason) {
+        MinecraftServer server = context.getSource().getServer();
+        String outcome = AiDirectorCoordinator.getInstance().triggerDirectorWake(server, reason, "command", false);
+        context.getSource().sendSuccess(
+                () -> Component.literal("[SigmaOptimisation] " + outcome),
+                true
+        );
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static int executeDirectorReconnect(CommandContext<CommandSourceStack> context) {
+        AiDirectorCoordinator.getInstance().requestReconnect();
+        context.getSource().sendSuccess(
+                () -> Component.literal("[SigmaOptimisation] Requested director sidecar WebSocket reconnect."),
+                true
         );
         return Command.SINGLE_SUCCESS;
     }

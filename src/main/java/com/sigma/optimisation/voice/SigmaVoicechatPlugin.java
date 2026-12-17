@@ -45,6 +45,7 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
     private final AtomicLong droppedPackets = new AtomicLong();
     private final AtomicLong cancelledPackets = new AtomicLong();
     private final AtomicReference<VoicechatServerApi> serverApiRef = new AtomicReference<>();
+    private volatile boolean captureEnabled = true;
 
     public SigmaVoicechatPlugin() {
         instance = this;
@@ -103,6 +104,10 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
             return;
         }
 
+        if (!captureEnabled) {
+            return;
+        }
+
         byte[] rawOpus = event.getPacket().getOpusEncodedData();
         if (rawOpus == null || rawOpus.length == 0) {
             return;
@@ -128,6 +133,26 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
             droppedPackets.incrementAndGet();
         }
         capturedPackets.incrementAndGet();
+    }
+
+    public void setCaptureEnabled(boolean enabled) {
+        this.captureEnabled = enabled;
+        if (!enabled) {
+            capturedQueue.clear();
+        }
+    }
+
+    public boolean isCaptureEnabled() {
+        return captureEnabled;
+    }
+
+    public boolean isApiReady() {
+        return serverApiRef.get() != null;
+    }
+
+    public de.maxhenkel.voicechat.api.opus.OpusDecoder createOpusDecoder() {
+        VoicechatServerApi api = serverApiRef.get();
+        return api != null ? api.createDecoder() : null;
     }
 
     public void setSpeakerMuted(UUID playerUuid, boolean muted) {
@@ -198,6 +223,10 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
         return capturedQueue.poll();
     }
 
+    public CapturedOpusFrame pollCapturedFrame(long timeoutMs) throws InterruptedException {
+        return capturedQueue.poll(Math.max(1L, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
     public Stats getStats() {
         return new Stats(
                 serverApiRef.get() != null,
@@ -210,13 +239,59 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
     }
 
     /**
+     * Server-thread helper: injects 48 kHz mono PCM16 frames (brickwall-limited <= -6.0 dBFS)
+     * into a LocationalAudioChannel at world coordinates so Sound Physics Remastered applies
+     * authentic cave/corner occlusion and reverb.
+     */
+    public boolean playLocationalPcm(
+            net.minecraft.server.level.ServerLevel level,
+            Vec3 pos,
+            short[] pcm48k,
+            float distanceBlocks
+    ) {
+        VoicechatServerApi api = serverApiRef.get();
+        if (api == null || level == null || pos == null || pcm48k == null || pcm48k.length == 0) {
+            return false;
+        }
+
+        final int maxMinus6Dbfs = 16_422;
+        short[] clamped = new short[pcm48k.length];
+        for (int i = 0; i < pcm48k.length; i++) {
+            short s = pcm48k[i];
+            if (s > maxMinus6Dbfs) {
+                clamped[i] = maxMinus6Dbfs;
+            } else if (s < -maxMinus6Dbfs) {
+                clamped[i] = -maxMinus6Dbfs;
+            } else {
+                clamped[i] = s;
+            }
+        }
+
+        ServerLevel svcLevel = api.fromServerLevel(level);
+        Position svcPos = api.createPosition(pos.x, pos.y, pos.z);
+        LocationalAudioChannel channel = api.createLocationalAudioChannel(UUID.randomUUID(), svcLevel, svcPos);
+        if (channel == null) {
+            return false;
+        }
+        channel.setDistance(Math.max(8.0f, Math.min(64.0f, distanceBlocks)));
+
+        OpusEncoder encoder = api.createEncoder();
+        AudioPlayer audioPlayer = api.createAudioPlayer(channel, encoder, clamped);
+        audioPlayer.setOnStopped(() -> {
+            encoder.close();
+            channel.flush();
+        });
+        audioPlayer.startPlaying();
+        return true;
+    }
+
+    /**
      * Server-thread test helper for Phase 0.4: injects a 1.5s 440 Hz (-12 dBFS)
      * locational PCM stream behind the target player so Sound Physics Remastered
      * occlusion and reverb can be verified in-game.
      */
     public boolean playLocationalTestTone(ServerPlayer targetPlayer, double behindDistanceBlocks) {
-        VoicechatServerApi api = serverApiRef.get();
-        if (api == null || targetPlayer == null) {
+        if (targetPlayer == null) {
             return false;
         }
 
@@ -236,29 +311,17 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
         double ty = targetPlayer.getY() + targetPlayer.getEyeHeight();
         double tz = targetPlayer.getZ() - hz * behindDistanceBlocks;
 
-        ServerLevel svcLevel = api.fromServerLevel(targetPlayer.level());
-        Position svcPos = api.createPosition(tx, ty, tz);
-        LocationalAudioChannel channel = api.createLocationalAudioChannel(UUID.randomUUID(), svcLevel, svcPos);
-        if (channel == null) {
-            return false;
-        }
-        channel.setDistance(32.0f);
-
         short[] pcm = synthesizeTestTone(440.0, 1.5);
-        OpusEncoder encoder = api.createEncoder();
-        AudioPlayer audioPlayer = api.createAudioPlayer(channel, encoder, pcm);
-        audioPlayer.setOnStopped(() -> {
-            encoder.close();
-            channel.flush();
-        });
-        audioPlayer.startPlaying();
-        SigmaOptimisationMod.LOGGER.info(
-                "[SigmaOptimisation] Dispatched spatial audio calibration tone at ({}, {}, {})",
-                String.format("%.2f", tx),
-                String.format("%.2f", ty),
-                String.format("%.2f", tz)
-        );
-        return true;
+        boolean ok = playLocationalPcm(targetPlayer.level(), new Vec3(tx, ty, tz), pcm, 32.0f);
+        if (ok) {
+            SigmaOptimisationMod.LOGGER.info(
+                    "[SigmaOptimisation] Dispatched spatial audio calibration tone at ({}, {}, {})",
+                    String.format("%.2f", tx),
+                    String.format("%.2f", ty),
+                    String.format("%.2f", tz)
+            );
+        }
+        return ok;
     }
 
     private static short[] synthesizeTestTone(double frequencyHz, double durationSeconds) {

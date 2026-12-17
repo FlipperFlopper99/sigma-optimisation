@@ -27,6 +27,7 @@ dev = [
 ]
 
 [project.scripts]
+sigma-director = "sigma_director.main:main"
 sigma-smoke-agy = "sigma_director.smoke_agy:main"
 sigma-smoke-stt = "sigma_director.smoke_stt:main"
 

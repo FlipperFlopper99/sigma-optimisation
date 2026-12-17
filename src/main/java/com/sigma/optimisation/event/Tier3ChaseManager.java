@@ -6,6 +6,7 @@ import com.sigma.optimisation.config.PlayerRegistry;
 import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
 import com.sigma.optimisation.dimension.VoidPlaneManager;
+import com.sigma.optimisation.director.AiDirectorCoordinator;
 import com.sigma.optimisation.director.DirectorTriggerRegistry;
 import com.sigma.optimisation.director.HorrorAct;
 import com.sigma.optimisation.director.HorrorSuppressionManager;
@@ -308,6 +309,7 @@ public final class Tier3ChaseManager {
                     }
                     cleanupChaseControls(target, session.targetUuid);
                     PlayerRegistry.getInstance().addNote(session.targetUuid.toString(), "Chase paused by witness vanish");
+                    AiDirectorCoordinator.getInstance().onChaseEnded(server, session.targetUuid, "witness_vanish");
                     SigmaOptimisationMod.LOGGER.info(
                             "[SigmaOptimisation] Chase on {} vanished after witness glitch-freeze",
                             target.getName().getString()
@@ -389,6 +391,7 @@ public final class Tier3ChaseManager {
                 cleanupChaseControls(target, session.targetUuid);
                 deliverAntiCheeseWhisper(target, settings);
                 PlayerRegistry.getInstance().addNote(session.targetUuid.toString(), "Anti-cheese triggered (box-in)");
+                AiDirectorCoordinator.getInstance().onChaseEnded(server, session.targetUuid, "anti_cheese_box_in");
                 SigmaOptimisationMod.LOGGER.info(
                         "[SigmaOptimisation] Anti-cheese ended unreachable chase for {}",
                         target.getName().getString()
@@ -425,6 +428,7 @@ public final class Tier3ChaseManager {
                     } else {
                         VoidPlaneManager.getInstance().executeDirectSignatureJumpscare(target, state, settings);
                         cleanupChaseControls(target, session.targetUuid);
+                        AiDirectorCoordinator.getInstance().onChaseEnded(server, session.targetUuid, "signature_jumpscare");
                     }
                 } else {
                     float gainScale = VoidPlaneManager.computeSawtoothGainScale(settings);
@@ -435,6 +439,7 @@ public final class Tier3ChaseManager {
                     target.kill(level);
                     PlayerRegistry.getInstance().adjustParanoia(session.targetUuid.toString(), 12);
                     PlayerRegistry.getInstance().addNote(session.targetUuid.toString(), "Punishment Chase Kill completed");
+                    AiDirectorCoordinator.getInstance().onChaseEnded(server, session.targetUuid, "punishment_kill");
                 }
                 continue;
             }
@@ -447,6 +452,7 @@ public final class Tier3ChaseManager {
                 if (dist > 48.0 && session.mode == ChaseMode.SIGNATURE) {
                     deliverAntiCheeseWhisper(target, settings);
                 }
+                AiDirectorCoordinator.getInstance().onChaseEnded(server, session.targetUuid, "max_duration");
             }
         }
     }

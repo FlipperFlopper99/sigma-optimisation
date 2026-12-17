@@ -13,6 +13,7 @@ import com.sigma.optimisation.event.Tier3ChaseManager;
 import com.sigma.optimisation.event.Tier3PunishmentManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.network.SigmaPayloads;
+import com.sigma.optimisation.voice.VoiceMimicryManager;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -202,8 +203,9 @@ public final class DirectorTriggerRegistry {
         VoidPlaneManager.getInstance().registerTriggerHandlers(this);
         Tier3PunishmentManager.getInstance().registerTriggerHandlers(this);
 
-        registerHandler(TriggerId.VOICE_MIMICRY_TEST, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.VOICE_MIMICRY_TEST, t, st, "Milestone 6"));
+        // Milestone 6 Proxmox SVC Voice Mimicry
+        VoiceMimicryManager.getInstance().registerTriggerHandlers(this);
+
         registerHandler(TriggerId.ACT3_NOCLIP_VOID_FALL, (s, t, st, cfg) ->
                 recordPendingMilestoneHandler(TriggerId.ACT3_NOCLIP_VOID_FALL, t, st, "Milestone 7"));
     }
