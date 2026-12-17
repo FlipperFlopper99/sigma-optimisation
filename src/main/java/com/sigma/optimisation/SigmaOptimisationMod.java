@@ -8,6 +8,7 @@ import com.sigma.optimisation.director.ActivePlayerEvaluator;
 import com.sigma.optimisation.director.HorrorAct;
 import com.sigma.optimisation.director.HorrorSuppressionManager;
 import com.sigma.optimisation.director.WorldHorrorState;
+import com.sigma.optimisation.dimension.VoidPlaneManager;
 import com.sigma.optimisation.entity.SigmaEntities;
 import com.sigma.optimisation.event.AsymmetricParanoiaManager;
 import com.sigma.optimisation.event.LongRangeProxyManager;
@@ -16,6 +17,8 @@ import com.sigma.optimisation.event.Tier1TensionBreakerManager;
 import com.sigma.optimisation.event.Tier2AtmosphereManager;
 import com.sigma.optimisation.event.Tier2DirectorManager;
 import com.sigma.optimisation.event.Tier2SightingManager;
+import com.sigma.optimisation.event.Tier3ChaseManager;
+import com.sigma.optimisation.event.Tier3PunishmentManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.network.SigmaPayloads;
 import com.sigma.optimisation.sound.SigmaSounds;
@@ -53,6 +56,7 @@ public class SigmaOptimisationMod implements ModInitializer {
         SigmaPayloads.registerPayloadTypes();
         ServerNetworkHandler.register();
         Tier1TensionBreakerManager.getInstance().register();
+        VoidPlaneManager.getInstance().register();
         SigmaCommands.register();
 
         ServerLifecycleEvents.SERVER_STARTING.register(server -> {
@@ -66,15 +70,24 @@ public class SigmaOptimisationMod implements ModInitializer {
             Tier2AtmosphereManager.getInstance().reset();
             AsymmetricParanoiaManager.getInstance().reset();
             Tier2DirectorManager.getInstance().reset();
+            Tier3ChaseManager.getInstance().reset();
+            VoidPlaneManager.getInstance().reset();
+            Tier3PunishmentManager.getInstance().reset();
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             WorldHorrorState state = WorldHorrorState.get(server);
+            boolean voidPlaneReady = server.getLevel(VoidPlaneManager.VOID_PLANE_KEY) != null;
             LOGGER.info(
                     "[SigmaOptimisation] World state ready: act={} moon={} dossiers={}",
                     state.getCurrentAct().getId(),
                     state.getActiveMoon().getId(),
                     PlayerRegistry.getInstance().getAllDossiers().size()
+            );
+            LOGGER.info(
+                    "[SigmaOptimisation] Void plane dimension ready={} ({})",
+                    voidPlaneReady,
+                    VoidPlaneManager.VOID_PLANE_ID
             );
         });
 
@@ -87,6 +100,9 @@ public class SigmaOptimisationMod implements ModInitializer {
             Tier2AtmosphereManager.getInstance().reset();
             AsymmetricParanoiaManager.getInstance().reset();
             Tier2DirectorManager.getInstance().reset();
+            Tier3ChaseManager.getInstance().reset();
+            VoidPlaneManager.getInstance().reset();
+            Tier3PunishmentManager.getInstance().reset();
             PlayerRegistry.getInstance().saveIfDirty();
             PlayerRegistry.getInstance().save();
             SettingsManager.getInstance().save();
@@ -102,13 +118,19 @@ public class SigmaOptimisationMod implements ModInitializer {
             );
             WorldHorrorState state = WorldHorrorState.get(server);
             ServerNetworkHandler.syncCorruptionState(player, state, SettingsManager.getInstance().get());
+            VoidPlaneManager.getInstance().onPlayerJoin(server, player);
+            Tier3ChaseManager.getInstance().onPlayerJoin(server, player);
         });
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ServerPlayer player = handler.getPlayer();
             UUID uuid = player.getUUID();
+            Tier3ChaseManager.getInstance().onPlayerDisconnect(server, player);
+            VoidPlaneManager.getInstance().onPlayerDisconnect(server, player);
+            Tier3PunishmentManager.getInstance().onPlayerDisconnect(uuid);
             PlayerRegistry.getInstance().onPlayerDisconnect(uuid, System.currentTimeMillis());
             SigmaVoicechatPlugin.getInstance().setSpeakerMuted(uuid, false);
+            SigmaVoicechatPlugin.getInstance().clearDetachedGroup(uuid);
             HorrorSuppressionManager.getInstance().setChaseActive(uuid, false);
             LongRangeProxyManager.getInstance().onPlayerDisconnect(uuid);
             Tier1TensionBreakerManager.getInstance().onPlayerDisconnect(uuid);
@@ -130,6 +152,9 @@ public class SigmaOptimisationMod implements ModInitializer {
         Tier2SightingManager.getInstance().tick(server);
         Tier2AtmosphereManager.getInstance().tick(server, state);
         AsymmetricParanoiaManager.getInstance().tick(server);
+        Tier3ChaseManager.getInstance().tick(server);
+        VoidPlaneManager.getInstance().tick(server);
+        Tier3PunishmentManager.getInstance().tick(server);
 
         if (tickCounter % 20 != 0) {
             return;
@@ -150,6 +175,7 @@ public class SigmaOptimisationMod implements ModInitializer {
         MoonCycleManager.getInstance().tick(server, state, settings);
         Tier1TensionBreakerManager.getInstance().tickAutomatedDirector(server, state, settings);
         Tier2DirectorManager.getInstance().tickAutomatedDirector(server, state, settings);
+        Tier3ChaseManager.getInstance().tickAutomatedDirector(server, state, settings);
 
         if (settings.core.masterEnabled
                 && settings.core.autoActProgression

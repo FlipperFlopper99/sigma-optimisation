@@ -647,6 +647,9 @@ public final class SigmaCommands {
         LongRangeProxyManager.getInstance().clearAll(server);
         com.sigma.optimisation.event.Tier2SightingManager.getInstance().clearAll(server);
         com.sigma.optimisation.event.AsymmetricParanoiaManager.getInstance().clearAll(server);
+        com.sigma.optimisation.event.Tier3ChaseManager.getInstance().clearAll(server);
+        com.sigma.optimisation.dimension.VoidPlaneManager.getInstance().returnAllPlayers(server);
+        com.sigma.optimisation.event.Tier3PunishmentManager.getInstance().clearAll(server);
         int finalRemoved = removed;
         context.getSource().sendSuccess(
                 () -> Component.literal("[SigmaOptimisation] Cleared " + finalRemoved + " calibration/companion entity(s)."),

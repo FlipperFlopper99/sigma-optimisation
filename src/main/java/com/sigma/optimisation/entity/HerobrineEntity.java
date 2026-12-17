@@ -4,6 +4,7 @@ import com.sigma.optimisation.director.HorrorSuppressionManager;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
@@ -20,7 +21,7 @@ import java.util.UUID;
 /**
  * Dual-state Herobrine entity supporting:
  * - STALKING: motionless silhouette staring at target player (optional vanish-on-look)
- * - GLITCHED_CHASE: high-speed, elevated step-height glitched state
+ * - GLITCHED_CHASE: high-speed, unlimited step-height glitched state with freeze & glitch burst
  */
 public class HerobrineEntity extends CalibrationFigureEntity {
     public enum BehaviorState {
@@ -45,7 +46,9 @@ public class HerobrineEntity extends CalibrationFigureEntity {
     private static final double STALKING_SPEED = 0.26;
     private static final double GLITCHED_SPEED = 0.38;
     private static final double STALKING_STEP_HEIGHT = 1.0;
-    private static final double GLITCHED_STEP_HEIGHT = 3.0;
+    public static final double GLITCHED_STEP_HEIGHT_ATTR = 10.0;
+    public static final float GLITCHED_UNLIMITED_STEP = 32.0f;
+    public static final float FREEZE_GLITCH_INTENSITY = 2.4f;
     private static final double VANISH_DOT_THRESHOLD = 0.965;
     private static final double MAX_GAZE_VANISH_RANGE = 96.0;
 
@@ -56,6 +59,9 @@ public class HerobrineEntity extends CalibrationFigureEntity {
     private boolean vanishOnLook = false;
     private int lookedAtTicks = 0;
     private double proximityVanishDistance = 0.0;
+    private boolean managedChase = false;
+    private boolean glitchFrozen = false;
+    private double chaseSpeedModifier = 1.0;
 
     public HerobrineEntity(EntityType<? extends HerobrineEntity> entityType, Level level) {
         super(entityType, level);
@@ -89,7 +95,9 @@ public class HerobrineEntity extends CalibrationFigureEntity {
     private void applyBehaviorState(BehaviorState state) {
         this.behaviorState = state;
         setVisualMode(state.getWireMode());
-        setGlitchIntensity(state == BehaviorState.GLITCHED_CHASE ? 1.0f : 0.0f);
+        if (!this.glitchFrozen) {
+            setGlitchIntensity(state == BehaviorState.GLITCHED_CHASE ? 1.0f : 0.0f);
+        }
         setGlowingEyes(true);
 
         AttributeInstance speedAttr = this.getAttribute(Attributes.MOVEMENT_SPEED);
@@ -98,12 +106,84 @@ public class HerobrineEntity extends CalibrationFigureEntity {
         }
         AttributeInstance stepAttr = this.getAttribute(Attributes.STEP_HEIGHT);
         if (stepAttr != null) {
-            stepAttr.setBaseValue(state == BehaviorState.GLITCHED_CHASE ? GLITCHED_STEP_HEIGHT : STALKING_STEP_HEIGHT);
+            stepAttr.setBaseValue(state == BehaviorState.GLITCHED_CHASE ? GLITCHED_STEP_HEIGHT_ATTR : STALKING_STEP_HEIGHT);
         }
 
         if (!this.level().isClientSide() && !this.isRemoved() && this.isAlive()) {
             HorrorSuppressionManager.getInstance().trackEntity(this);
         }
+    }
+
+    @Override
+    public float maxUpStep() {
+        if (isGlitchedMode() && !glitchFrozen) {
+            return GLITCHED_UNLIMITED_STEP;
+        }
+        return super.maxUpStep();
+    }
+
+    @Override
+    public boolean causeFallDamage(double fallDistance, float multiplier, DamageSource source) {
+        return false;
+    }
+
+    public boolean isManagedChase() {
+        return managedChase;
+    }
+
+    public void setManagedChase(boolean managedChase) {
+        this.managedChase = managedChase;
+    }
+
+    public boolean isGlitchFrozen() {
+        return glitchFrozen;
+    }
+
+    public void setGlitchFrozen(boolean glitchFrozen) {
+        this.glitchFrozen = glitchFrozen;
+        if (glitchFrozen) {
+            setGlitchIntensity(FREEZE_GLITCH_INTENSITY);
+            this.getNavigation().stop();
+            this.setDeltaMovement(Vec3.ZERO);
+        } else {
+            setGlitchIntensity(isGlitchedMode() ? 1.0f : 0.0f);
+        }
+    }
+
+    public double getChaseSpeedModifier() {
+        return chaseSpeedModifier;
+    }
+
+    public void setChaseSpeedModifier(double chaseSpeedModifier) {
+        this.chaseSpeedModifier = Double.isNaN(chaseSpeedModifier) ? 1.0 : Math.max(0.1, chaseSpeedModifier);
+    }
+
+    public void vanishWithGlitchBurst(ServerLevel level) {
+        if (level != null) {
+            level.sendParticles(
+                    ParticleTypes.LARGE_SMOKE,
+                    this.getX(),
+                    this.getY() + 1.0,
+                    this.getZ(),
+                    18,
+                    0.35,
+                    0.65,
+                    0.35,
+                    0.04
+            );
+            level.sendParticles(
+                    ParticleTypes.PORTAL,
+                    this.getX(),
+                    this.getY() + 1.0,
+                    this.getZ(),
+                    28,
+                    0.40,
+                    0.75,
+                    0.40,
+                    0.18
+            );
+        }
+        this.discard();
     }
 
     public UUID getTargetPlayerUuid() {
@@ -154,6 +234,38 @@ public class HerobrineEntity extends CalibrationFigureEntity {
         }
 
         ServerPlayer target = resolveTargetPlayer(level);
+        if (glitchFrozen) {
+            this.getNavigation().stop();
+            this.setDeltaMovement(Vec3.ZERO);
+            if (target != null) {
+                this.getLookControl().setLookAt(target, 30.0f, 30.0f);
+                faceToward(target.getX(), target.getZ());
+            }
+            level.sendParticles(
+                    ParticleTypes.SMOKE,
+                    this.getX(),
+                    this.getY() + 1.0,
+                    this.getZ(),
+                    4,
+                    0.28,
+                    0.55,
+                    0.28,
+                    0.02
+            );
+            level.sendParticles(
+                    ParticleTypes.PORTAL,
+                    this.getX(),
+                    this.getY() + 1.0,
+                    this.getZ(),
+                    6,
+                    0.30,
+                    0.65,
+                    0.30,
+                    0.12
+            );
+            return;
+        }
+
         if (target == null) {
             if (behaviorState == BehaviorState.STALKING) {
                 this.getNavigation().stop();
@@ -185,8 +297,11 @@ public class HerobrineEntity extends CalibrationFigureEntity {
                 lookedAtTicks = 0;
             }
         } else {
-            this.getNavigation().moveTo(target, 1.35);
-            if (ageTicks % 4 == 0) {
+            if (!managedChase) {
+                this.getNavigation().moveTo(target, 1.35);
+            }
+            int trailInterval = managedChase ? 3 : 4;
+            if (ageTicks % trailInterval == 0) {
                 level.sendParticles(
                         ParticleTypes.SMOKE,
                         this.getX(),

@@ -1,0 +1,22 @@
+{
+  "type": "sigma_optimisation:void_plane",
+  "generator": {
+    "type": "minecraft:flat",
+    "settings": {
+      "biome": "sigma_optimisation:void_plane",
+      "features": false,
+      "lakes": false,
+      "layers": [
+        {
+          "block": "minecraft:bedrock",
+          "height": 1
+        },
+        {
+          "block": "minecraft:black_concrete",
+          "height": 63
+        }
+      ],
+      "structure_overrides": []
+    }
+  }
+}

@@ -3,11 +3,14 @@ package com.sigma.optimisation.director;
 import com.sigma.optimisation.SigmaOptimisationMod;
 import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
+import com.sigma.optimisation.dimension.VoidPlaneManager;
 import com.sigma.optimisation.event.AsymmetricParanoiaManager;
 import com.sigma.optimisation.event.MoonCycleManager;
 import com.sigma.optimisation.event.Tier1TensionBreakerManager;
 import com.sigma.optimisation.event.Tier2AtmosphereManager;
 import com.sigma.optimisation.event.Tier2SightingManager;
+import com.sigma.optimisation.event.Tier3ChaseManager;
+import com.sigma.optimisation.event.Tier3PunishmentManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.network.SigmaPayloads;
 import net.minecraft.server.MinecraftServer;
@@ -186,17 +189,6 @@ public final class DirectorTriggerRegistry {
                     : "Sawtooth flash test recorded.");
         });
 
-        registerHandler(TriggerId.PUNISH_FORCED_GAME_CLOSE, (server, target, state, settings) -> {
-            boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.ForcedExitPayload(
-                    "you failed",
-                    true,
-                    ""
-            ));
-            return new TriggerResult(true, sent
-                    ? "Dispatched forced-exit notice to " + target.getName().getString()
-                    : "Forced-exit punishment recorded.");
-        });
-
         // Milestone 3 Tier 1 Tension Breakers (full gameplay handlers)
         Tier1TensionBreakerManager.getInstance().registerTriggerHandlers(this);
 
@@ -205,22 +197,11 @@ public final class DirectorTriggerRegistry {
         Tier2AtmosphereManager.getInstance().registerTriggerHandlers(this);
         AsymmetricParanoiaManager.getInstance().registerTriggerHandlers(this);
 
-        registerHandler(TriggerId.T3_SIGNATURE_CHASE, (s, t, st, cfg) -> {
-            if (st != null) st.incrementChasesTriggered();
-            Tier1TensionBreakerManager.getInstance()
-                    .recordHighIntensityScare(t != null ? t.getUUID() : null, System.currentTimeMillis());
-            return recordPendingMilestoneHandler(TriggerId.T3_SIGNATURE_CHASE, t, st, "Milestone 5");
-        });
-        registerHandler(TriggerId.T3_OAK_DOOR_DIMENSION, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T3_OAK_DOOR_DIMENSION, t, st, "Milestone 5"));
-        registerHandler(TriggerId.PUNISH_CHASE_KILL, (s, t, st, cfg) -> {
-            if (st != null) st.incrementChasesTriggered();
-            Tier1TensionBreakerManager.getInstance()
-                    .recordHighIntensityScare(t != null ? t.getUUID() : null, System.currentTimeMillis());
-            return recordPendingMilestoneHandler(TriggerId.PUNISH_CHASE_KILL, t, st, "Milestone 5");
-        });
-        registerHandler(TriggerId.PUNISH_SKY_STRIKE, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.PUNISH_SKY_STRIKE, t, st, "Milestone 5"));
+        // Milestone 5 Tier 3 Chases, void_plane Oak Door Dimension & Punishments
+        Tier3ChaseManager.getInstance().registerTriggerHandlers(this);
+        VoidPlaneManager.getInstance().registerTriggerHandlers(this);
+        Tier3PunishmentManager.getInstance().registerTriggerHandlers(this);
+
         registerHandler(TriggerId.VOICE_MIMICRY_TEST, (s, t, st, cfg) ->
                 recordPendingMilestoneHandler(TriggerId.VOICE_MIMICRY_TEST, t, st, "Milestone 6"));
         registerHandler(TriggerId.ACT3_NOCLIP_VOID_FALL, (s, t, st, cfg) ->

@@ -61,7 +61,7 @@ public abstract class CalibrationFigureEntity extends PathfinderMob {
     }
 
     public void setGlitchIntensity(float intensity) {
-        float clamped = Float.isNaN(intensity) ? 0.0f : Math.max(0.0f, Math.min(1.0f, intensity));
+        float clamped = Float.isNaN(intensity) ? 0.0f : Math.max(0.0f, Math.min(2.5f, intensity));
         this.entityData.set(DATA_GLITCH_INTENSITY, clamped);
     }
 

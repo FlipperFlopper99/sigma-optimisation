@@ -1,6 +1,7 @@
 package com.sigma.optimisation.voice;
 
 import com.sigma.optimisation.SigmaOptimisationMod;
+import de.maxhenkel.voicechat.api.Group;
 import de.maxhenkel.voicechat.api.Position;
 import de.maxhenkel.voicechat.api.ServerLevel;
 import de.maxhenkel.voicechat.api.VoicechatApi;
@@ -37,6 +38,7 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
     private static volatile SigmaVoicechatPlugin instance;
 
     private final ConcurrentHashMap<UUID, Boolean> mutedSpeakers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, UUID> detachedPreviousGroups = new ConcurrentHashMap<>();
     private final ArrayBlockingQueue<CapturedOpusFrame> capturedQueue =
             new ArrayBlockingQueue<>(CAPTURE_QUEUE_CAPACITY);
     private final AtomicLong capturedPackets = new AtomicLong();
@@ -81,6 +83,7 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
     private void onServerStopped(VoicechatServerStoppedEvent event) {
         serverApiRef.set(null);
         capturedQueue.clear();
+        detachedPreviousGroups.clear();
     }
 
     /**
@@ -128,6 +131,9 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
     }
 
     public void setSpeakerMuted(UUID playerUuid, boolean muted) {
+        if (playerUuid == null) {
+            return;
+        }
         if (muted) {
             mutedSpeakers.put(playerUuid, Boolean.TRUE);
         } else {
@@ -136,7 +142,56 @@ public final class SigmaVoicechatPlugin implements VoicechatPlugin {
     }
 
     public boolean isSpeakerMuted(UUID playerUuid) {
-        return Boolean.TRUE.equals(mutedSpeakers.get(playerUuid));
+        return playerUuid != null && Boolean.TRUE.equals(mutedSpeakers.get(playerUuid));
+    }
+
+    /**
+     * Server-thread helper: temporarily detaches a player from their SVC group
+     * during chases or finale sequences when chaseDissolveSvcGroups is enabled.
+     */
+    public boolean detachPlayerFromGroup(UUID playerUuid) {
+        VoicechatServerApi api = serverApiRef.get();
+        if (api == null || playerUuid == null) {
+            return false;
+        }
+        VoicechatConnection conn = api.getConnectionOf(playerUuid);
+        if (conn == null || !conn.isInGroup()) {
+            return false;
+        }
+        Group currentGroup = conn.getGroup();
+        if (currentGroup != null) {
+            detachedPreviousGroups.put(playerUuid, currentGroup.getId());
+        }
+        conn.setGroup(null);
+        return true;
+    }
+
+    /**
+     * Server-thread helper: restores the player to their previously detached SVC group
+     * if the group still exists and the player is not currently in another group.
+     */
+    public boolean restorePlayerGroup(UUID playerUuid) {
+        if (playerUuid == null) {
+            return false;
+        }
+        UUID groupId = detachedPreviousGroups.remove(playerUuid);
+        VoicechatServerApi api = serverApiRef.get();
+        if (groupId == null || api == null) {
+            return false;
+        }
+        Group group = api.getGroup(groupId);
+        VoicechatConnection conn = api.getConnectionOf(playerUuid);
+        if (group != null && conn != null && !conn.isInGroup()) {
+            conn.setGroup(group);
+            return true;
+        }
+        return false;
+    }
+
+    public void clearDetachedGroup(UUID playerUuid) {
+        if (playerUuid != null) {
+            detachedPreviousGroups.remove(playerUuid);
+        }
     }
 
     public CapturedOpusFrame pollCapturedFrame() {
