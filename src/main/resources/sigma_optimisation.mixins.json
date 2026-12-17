@@ -2,7 +2,14 @@
   "required": true,
   "package": "com.sigma.optimisation.mixin",
   "compatibilityLevel": "JAVA_25",
-  "mixins": [],
+  "mixins": [
+    "MobIgnoreFigureMixin",
+    "LivingEntityIgnoreFigureMixin",
+    "ServerChunkCacheBloodMoonMixin",
+    "SpawnStateBloodMoonMixin",
+    "NaturalSpawnerBloodMoonMixin",
+    "LocalMobCapBloodMoonMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   },

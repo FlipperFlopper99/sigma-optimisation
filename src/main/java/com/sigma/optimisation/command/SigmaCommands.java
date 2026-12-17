@@ -16,7 +16,12 @@ import com.sigma.optimisation.config.gui.SigmaConfigGui;
 import com.sigma.optimisation.director.ActivePlayerEvaluator;
 import com.sigma.optimisation.director.DirectorTriggerRegistry;
 import com.sigma.optimisation.director.HorrorAct;
+import com.sigma.optimisation.director.HorrorSuppressionManager;
 import com.sigma.optimisation.director.WorldHorrorState;
+import com.sigma.optimisation.entity.DankSheepEntity;
+import com.sigma.optimisation.entity.HerobrineEntity;
+import com.sigma.optimisation.entity.SigmaEntities;
+import com.sigma.optimisation.event.LongRangeProxyManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.voice.SigmaVoicechatPlugin;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -26,8 +31,11 @@ import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -72,6 +80,9 @@ public final class SigmaCommands {
         }
         return SharedSuggestionProvider.suggest(names, builder);
     };
+
+    private static final SuggestionProvider<CommandSourceStack> ENTITY_KIND_SUGGESTIONS = (context, builder) ->
+            SharedSuggestionProvider.suggest(List.of("stalking", "glitched", "dank_sheep"), builder);
 
     private SigmaCommands() {
     }
@@ -150,6 +161,15 @@ public final class SigmaCommands {
                                 .executes(context -> executeTrigger(context, null))
                                 .then(Commands.argument("player", EntityArgument.player())
                                         .executes(context -> executeTrigger(context, EntityArgument.getPlayer(context, "player"))))))
+                .then(Commands.literal("entity")
+                        .then(Commands.literal("spawn")
+                                .then(Commands.argument("kind", StringArgumentType.word())
+                                        .suggests(ENTITY_KIND_SUGGESTIONS)
+                                        .executes(context -> executeEntitySpawn(context, null))
+                                        .then(Commands.argument("player", EntityArgument.player())
+                                                .executes(context -> executeEntitySpawn(context, EntityArgument.getPlayer(context, "player"))))))
+                        .then(Commands.literal("clear")
+                                .executes(SigmaCommands::executeEntityClear)))
                 .then(Commands.literal("smoke")
                         .then(Commands.literal("svc")
                                 .then(Commands.literal("status").executes(SigmaCommands::executeSvcStatus))
@@ -537,6 +557,94 @@ public final class SigmaCommands {
                 () -> Component.literal("[SigmaOptimisation] Playing spatial calibration tone 6 blocks behind player."),
                 false
         );
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static int executeEntitySpawn(CommandContext<CommandSourceStack> context, ServerPlayer explicitTarget)
+            throws CommandSyntaxException {
+        String kind = StringArgumentType.getString(context, "kind").trim().toLowerCase(Locale.ROOT);
+        ServerPlayer target = explicitTarget != null ? explicitTarget : context.getSource().getPlayerOrException();
+        ServerLevel level = target.level();
+        Vec3 look = target.getLookAngle();
+        double len = Math.hypot(look.x, look.z);
+        double fx = len < 1.0E-4 ? 0.0 : look.x / len;
+        double fz = len < 1.0E-4 ? 1.0 : look.z / len;
+        Vec3 spawnPos = new Vec3(target.getX() + fx * 8.0, target.getY(), target.getZ() + fz * 8.0);
+        float yaw = (float) (Math.toDegrees(Math.atan2(target.getZ() - spawnPos.z, target.getX() - spawnPos.x)) - 90.0);
+
+        switch (kind) {
+            case "stalking" -> {
+                HerobrineEntity spawned = SigmaEntities.spawnHerobrine(
+                        level, spawnPos, yaw, HerobrineEntity.BehaviorState.STALKING, target.getUUID(), 1200);
+                if (spawned == null) {
+                    context.getSource().sendFailure(Component.literal("[SigmaOptimisation] Failed to spawn stalking entity."));
+                    return 0;
+                }
+                context.getSource().sendSuccess(
+                        () -> Component.literal("[SigmaOptimisation] Spawned STALKING figure near " + target.getName().getString()),
+                        true);
+                return Command.SINGLE_SUCCESS;
+            }
+            case "glitched" -> {
+                HerobrineEntity spawned = SigmaEntities.spawnHerobrine(
+                        level, spawnPos, yaw, HerobrineEntity.BehaviorState.GLITCHED_CHASE, target.getUUID(), 600);
+                if (spawned == null) {
+                    context.getSource().sendFailure(Component.literal("[SigmaOptimisation] Failed to spawn glitched entity."));
+                    return 0;
+                }
+                context.getSource().sendSuccess(
+                        () -> Component.literal("[SigmaOptimisation] Spawned GLITCHED figure near " + target.getName().getString()),
+                        true);
+                return Command.SINGLE_SUCCESS;
+            }
+            case "dank_sheep" -> {
+                DankSheepEntity spawned = SigmaEntities.spawnDankSheep(level, spawnPos, yaw);
+                if (spawned == null) {
+                    context.getSource().sendFailure(Component.literal("[SigmaOptimisation] Failed to spawn Dank Sheep."));
+                    return 0;
+                }
+                context.getSource().sendSuccess(
+                        () -> Component.literal("[SigmaOptimisation] Spawned Dank Sheep near " + target.getName().getString()),
+                        true);
+                return Command.SINGLE_SUCCESS;
+            }
+            default -> {
+                context.getSource().sendFailure(Component.literal("[SigmaOptimisation] Unknown entity kind: " + kind));
+                return 0;
+            }
+        }
+    }
+
+    private static int executeEntityClear(CommandContext<CommandSourceStack> context) {
+        MinecraftServer server = context.getSource().getServer();
+        java.util.Set<Entity> toRemove = new java.util.LinkedHashSet<>();
+        if (server != null) {
+            for (ServerLevel level : server.getAllLevels()) {
+                for (Entity entity : level.getAllEntities()) {
+                    if (entity instanceof HerobrineEntity || entity instanceof DankSheepEntity) {
+                        toRemove.add(entity);
+                    }
+                }
+            }
+        }
+        for (HerobrineEntity tracked : HorrorSuppressionManager.getInstance().getActiveHerobrineEntities()) {
+            if (tracked != null && !tracked.isRemoved()) {
+                toRemove.add(tracked);
+            }
+        }
+        int removed = 0;
+        for (Entity entity : toRemove) {
+            if (!entity.isRemoved()) {
+                entity.discard();
+                removed++;
+            }
+        }
+        HorrorSuppressionManager.getInstance().reset();
+        LongRangeProxyManager.getInstance().clearAll(server);
+        int finalRemoved = removed;
+        context.getSource().sendSuccess(
+                () -> Component.literal("[SigmaOptimisation] Cleared " + finalRemoved + " calibration/companion entity(s)."),
+                true);
         return Command.SINGLE_SUCCESS;
     }
 }

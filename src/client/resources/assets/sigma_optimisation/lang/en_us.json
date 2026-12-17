@@ -1,4 +1,6 @@
 {
   "key.category.sigma_optimisation.calibration": "Sigma Optimisation",
-  "key.sigma_optimisation.reset_calibration": "Reset Display & Audio Calibration"
+  "key.sigma_optimisation.reset_calibration": "Reset Display & Audio Calibration",
+  "entity.sigma_optimisation.calibration_figure": "Player",
+  "entity.sigma_optimisation.dank_sheep": "Sheep"
 }

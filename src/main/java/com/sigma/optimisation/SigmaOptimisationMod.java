@@ -6,7 +6,12 @@ import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
 import com.sigma.optimisation.director.ActivePlayerEvaluator;
 import com.sigma.optimisation.director.HorrorAct;
+import com.sigma.optimisation.director.HorrorSuppressionManager;
 import com.sigma.optimisation.director.WorldHorrorState;
+import com.sigma.optimisation.entity.SigmaEntities;
+import com.sigma.optimisation.event.LongRangeProxyManager;
+import com.sigma.optimisation.event.MoonCycleManager;
+import com.sigma.optimisation.event.Tier1TensionBreakerManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.network.SigmaPayloads;
 import com.sigma.optimisation.voice.SigmaVoicechatPlugin;
@@ -38,13 +43,19 @@ public class SigmaOptimisationMod implements ModInitializer {
     public void onInitialize() {
         LOGGER.info("[SigmaOptimisation] Initializing common runtime modules (MC 26.3)");
 
+        SigmaEntities.register();
         SigmaPayloads.registerPayloadTypes();
         ServerNetworkHandler.register();
+        Tier1TensionBreakerManager.getInstance().register();
         SigmaCommands.register();
 
         ServerLifecycleEvents.SERVER_STARTING.register(server -> {
             SettingsManager.getInstance().loadOrCreate();
             PlayerRegistry.getInstance().loadOrCreate();
+            HorrorSuppressionManager.getInstance().reset();
+            MoonCycleManager.getInstance().reset();
+            LongRangeProxyManager.getInstance().reset();
+            Tier1TensionBreakerManager.getInstance().reset();
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
@@ -58,6 +69,10 @@ public class SigmaOptimisationMod implements ModInitializer {
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            HorrorSuppressionManager.getInstance().reset();
+            MoonCycleManager.getInstance().reset();
+            LongRangeProxyManager.getInstance().reset();
+            Tier1TensionBreakerManager.getInstance().reset();
             PlayerRegistry.getInstance().saveIfDirty();
             PlayerRegistry.getInstance().save();
             SettingsManager.getInstance().save();
@@ -77,8 +92,12 @@ public class SigmaOptimisationMod implements ModInitializer {
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ServerPlayer player = handler.getPlayer();
-            PlayerRegistry.getInstance().onPlayerDisconnect(player.getUUID(), System.currentTimeMillis());
-            SigmaVoicechatPlugin.getInstance().setSpeakerMuted(player.getUUID(), false);
+            UUID uuid = player.getUUID();
+            PlayerRegistry.getInstance().onPlayerDisconnect(uuid, System.currentTimeMillis());
+            SigmaVoicechatPlugin.getInstance().setSpeakerMuted(uuid, false);
+            HorrorSuppressionManager.getInstance().setChaseActive(uuid, false);
+            LongRangeProxyManager.getInstance().onPlayerDisconnect(uuid);
+            Tier1TensionBreakerManager.getInstance().onPlayerDisconnect(uuid);
         });
 
         ServerTickEvents.END_SERVER_TICK.register(SigmaOptimisationMod::onEndServerTick);
@@ -86,6 +105,12 @@ public class SigmaOptimisationMod implements ModInitializer {
 
     private static void onEndServerTick(MinecraftServer server) {
         tickCounter++;
+        SigmaSettings settings = SettingsManager.getInstance().get();
+        WorldHorrorState state = WorldHorrorState.get(server);
+
+        Tier1TensionBreakerManager.getInstance().tickScheduledTasks(server, state, settings);
+        LongRangeProxyManager.getInstance().tick(server);
+
         if (tickCounter % 20 != 0) {
             return;
         }
@@ -102,8 +127,9 @@ public class SigmaOptimisationMod implements ModInitializer {
             registry.saveIfDirty();
         }
 
-        SigmaSettings settings = SettingsManager.getInstance().get();
-        WorldHorrorState state = WorldHorrorState.get(server);
+        MoonCycleManager.getInstance().tick(server, state, settings);
+        Tier1TensionBreakerManager.getInstance().tickAutomatedDirector(server, state, settings);
+
         if (settings.core.masterEnabled
                 && settings.core.autoActProgression
                 && !state.isDirectorPaused()

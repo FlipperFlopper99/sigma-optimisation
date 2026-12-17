@@ -3,18 +3,19 @@ package com.sigma.optimisation.director;
 import com.sigma.optimisation.SigmaOptimisationMod;
 import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
+import com.sigma.optimisation.event.LongRangeProxyManager;
+import com.sigma.optimisation.event.MoonCycleManager;
+import com.sigma.optimisation.event.Tier1TensionBreakerManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.network.SigmaPayloads;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.phys.Vec3;
 
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Central registry for live horror triggers invocable from the OP 54-slot Chest GUI
@@ -25,7 +26,6 @@ public final class DirectorTriggerRegistry {
     private static final DirectorTriggerRegistry INSTANCE = new DirectorTriggerRegistry();
 
     private final Map<TriggerId, TriggerHandler> handlers = new EnumMap<>(TriggerId.class);
-    private final AtomicInteger sightingSequence = new AtomicInteger(1);
 
     private DirectorTriggerRegistry() {
         registerDefaultHandlers();
@@ -51,12 +51,17 @@ public final class DirectorTriggerRegistry {
         if (id == null) {
             return new TriggerResult(false, "Unknown trigger ID.");
         }
+        if (id.getCategory() == Category.TIER_1
+                && HorrorSuppressionManager.getInstance().isSuppressedForTier1AndMoons(state)) {
+            String reason = HorrorSuppressionManager.getInstance().getSuppressionReason(state);
+            return new TriggerResult(false, "Suppressed " + id.getDisplayName() + ": " + reason + ".");
+        }
         if (id.requiresTargetPlayer() && targetPlayer == null) {
             return new TriggerResult(false, "Trigger '" + id.getId() + "' requires an online target player.");
         }
         TriggerHandler handler = handlers.get(id);
         if (handler == null) {
-            return recordPendingMilestoneHandler(id, targetPlayer, state, "Milestone 3-7");
+            return recordPendingMilestoneHandler(id, targetPlayer, state, "Milestone 4-7");
         }
         TriggerResult result = handler.execute(server, targetPlayer, state, settingsManager.get());
         if (result.executed() && state != null) {
@@ -66,15 +71,15 @@ public final class DirectorTriggerRegistry {
     }
 
     private void registerDefaultHandlers() {
-        // Moon overrides (functional in Milestone 1 via WorldHorrorState + CorruptionStatePayload)
+        // Moon overrides (Milestone 3 MoonCycleManager enforces suppression & broadcasts state)
         registerHandler(TriggerId.BLOOD_MOON, (server, target, state, settings) ->
-                applyMoonMode(MoonMode.BLOOD_MOON, server, state, settings));
+                MoonCycleManager.getInstance().triggerMoon(MoonMode.BLOOD_MOON, server, state, settings));
         registerHandler(TriggerId.DUAL_MOON, (server, target, state, settings) ->
-                applyMoonMode(MoonMode.DUAL_MOON, server, state, settings));
+                MoonCycleManager.getInstance().triggerMoon(MoonMode.DUAL_MOON, server, state, settings));
         registerHandler(TriggerId.DUAL_BLOOD_MOON, (server, target, state, settings) ->
-                applyMoonMode(MoonMode.DUAL_BLOOD_MOON, server, state, settings));
+                MoonCycleManager.getInstance().triggerMoon(MoonMode.DUAL_BLOOD_MOON, server, state, settings));
         registerHandler(TriggerId.CLEAR_MOON, (server, target, state, settings) ->
-                applyMoonMode(MoonMode.NONE, server, state, settings));
+                MoonCycleManager.getInstance().triggerMoon(MoonMode.NONE, server, state, settings));
 
         // macOS hardware / calibration directives
         registerHandler(TriggerId.MAC_BRIGHTNESS_PULSE, (server, target, state, settings) -> {
@@ -131,28 +136,14 @@ public final class DirectorTriggerRegistry {
 
         // S2C Paranoia / Sighting / Overlay / Sawtooth / Forced Exit payload triggers
         registerHandler(TriggerId.T2_LONG_RANGE_SIGHTING, (server, target, state, settings) -> {
-            Vec3 look = target.getLookAngle();
-            double len = Math.hypot(look.x, look.z);
-            double hx = len < 1.0E-4 ? 0.0 : look.x / len;
-            double hz = len < 1.0E-4 ? 1.0 : look.z / len;
-            double px = target.getX() - hx * 42.0;
-            double py = target.getY();
-            double pz = target.getZ() - hz * 42.0;
             if (state != null) {
                 state.incrementSightingsTriggered();
             }
-            boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.LongRangeSightingPayload(
-                    true,
-                    sightingSequence.getAndIncrement(),
-                    px,
-                    py,
-                    pz,
-                    target.getYRot(),
-                    0.0f,
-                    (byte) 0,
-                    120
-            ));
-            return new TriggerResult(true, sent
+            Tier1TensionBreakerManager.getInstance()
+                    .recordHighIntensityScare(target.getUUID(), System.currentTimeMillis());
+            LongRangeProxyManager.DispatchResult dispatch =
+                    LongRangeProxyManager.getInstance().dispatchProxy(target, 42.0, 180.0, (byte) 0, 120);
+            return new TriggerResult(true, dispatch.sent()
                     ? "Dispatched long-range sighting proxy behind " + target.getName().getString()
                     : "Long-range sighting counter incremented (client channel inactive).");
         });
@@ -246,6 +237,8 @@ public final class DirectorTriggerRegistry {
         });
 
         registerHandler(TriggerId.T3_SAWTOOTH_JUMPSCARE_TEST, (server, target, state, settings) -> {
+            Tier1TensionBreakerManager.getInstance()
+                    .recordHighIntensityScare(target.getUUID(), System.currentTimeMillis());
             double clampedDbfs = Math.min(SigmaSettings.MAX_ALLOWED_SAWTOOTH_DBFS, settings.integration.sawtoothMaxDbfs);
             float gainScale = (float) Math.max(0.0, Math.min(1.0, Math.pow(10.0, (clampedDbfs - SigmaSettings.MAX_ALLOWED_SAWTOOTH_DBFS) / 20.0)));
             boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.SawtoothFlashPayload(
@@ -272,21 +265,8 @@ public final class DirectorTriggerRegistry {
                     : "Forced-exit punishment recorded.");
         });
 
-        // Milestone 3-7 Gameplay Stubs (increment state counters & log cleanly until their milestone wires full logic)
-        registerHandler(TriggerId.T1_FULL_HUNGER_BED_BREAK, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T1_FULL_HUNGER_BED_BREAK, t, st, "Milestone 3"));
-        registerHandler(TriggerId.T1_DANK_SHEEP, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T1_DANK_SHEEP, t, st, "Milestone 3"));
-        registerHandler(TriggerId.T1_AMBIENT_SOUND_STING, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T1_AMBIENT_SOUND_STING, t, st, "Milestone 3"));
-        registerHandler(TriggerId.T1_TORCH_EXTINGUISH, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T1_TORCH_EXTINGUISH, t, st, "Milestone 3"));
-        registerHandler(TriggerId.T1_DOOR_CREAK, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T1_DOOR_CREAK, t, st, "Milestone 3"));
-        registerHandler(TriggerId.T1_DISTANT_MINING_ECHO, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T1_DISTANT_MINING_ECHO, t, st, "Milestone 3"));
-        registerHandler(TriggerId.T1_SHADOW_FLICKER, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.T1_SHADOW_FLICKER, t, st, "Milestone 3"));
+        // Milestone 3 Tier 1 Tension Breakers (full gameplay handlers)
+        Tier1TensionBreakerManager.getInstance().registerTriggerHandlers(this);
 
         registerHandler(TriggerId.T2_STALK_SIGHTING, (s, t, st, cfg) -> {
             if (st != null) st.incrementSightingsTriggered();
@@ -315,12 +295,16 @@ public final class DirectorTriggerRegistry {
 
         registerHandler(TriggerId.T3_SIGNATURE_CHASE, (s, t, st, cfg) -> {
             if (st != null) st.incrementChasesTriggered();
+            Tier1TensionBreakerManager.getInstance()
+                    .recordHighIntensityScare(t != null ? t.getUUID() : null, System.currentTimeMillis());
             return recordPendingMilestoneHandler(TriggerId.T3_SIGNATURE_CHASE, t, st, "Milestone 5");
         });
         registerHandler(TriggerId.T3_OAK_DOOR_DIMENSION, (s, t, st, cfg) ->
                 recordPendingMilestoneHandler(TriggerId.T3_OAK_DOOR_DIMENSION, t, st, "Milestone 5"));
         registerHandler(TriggerId.PUNISH_CHASE_KILL, (s, t, st, cfg) -> {
             if (st != null) st.incrementChasesTriggered();
+            Tier1TensionBreakerManager.getInstance()
+                    .recordHighIntensityScare(t != null ? t.getUUID() : null, System.currentTimeMillis());
             return recordPendingMilestoneHandler(TriggerId.PUNISH_CHASE_KILL, t, st, "Milestone 5");
         });
         registerHandler(TriggerId.PUNISH_SKY_STRIKE, (s, t, st, cfg) ->
@@ -329,23 +313,6 @@ public final class DirectorTriggerRegistry {
                 recordPendingMilestoneHandler(TriggerId.VOICE_MIMICRY_TEST, t, st, "Milestone 6"));
         registerHandler(TriggerId.ACT3_NOCLIP_VOID_FALL, (s, t, st, cfg) ->
                 recordPendingMilestoneHandler(TriggerId.ACT3_NOCLIP_VOID_FALL, t, st, "Milestone 7"));
-    }
-
-    private static TriggerResult applyMoonMode(
-            MoonMode mode,
-            MinecraftServer server,
-            WorldHorrorState state,
-            SigmaSettings settings
-    ) {
-        long nightDay = server != null ? server.overworld().getOverworldClockTime() / 24_000L : 0L;
-        if (state != null) {
-            state.setActiveMoon(mode, nightDay);
-            state.setLastMajorEventEpochMs(System.currentTimeMillis());
-            if (server != null) {
-                ServerNetworkHandler.broadcastCorruptionState(server, state, settings);
-            }
-        }
-        return new TriggerResult(true, "Set active moon to " + mode.getDisplayName() + ".");
     }
 
     private static TriggerResult recordPendingMilestoneHandler(

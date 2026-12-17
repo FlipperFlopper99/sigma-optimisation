@@ -12,7 +12,11 @@ import com.sigma.optimisation.client.hud.ForcedExitController;
 import com.sigma.optimisation.client.macos.ClientTelemetryScheduler;
 import com.sigma.optimisation.client.macos.MacNativeBridge;
 import com.sigma.optimisation.client.network.ClientNetworkHandler;
+import com.sigma.optimisation.client.render.CalibrationFigureRenderer;
+import com.sigma.optimisation.client.render.FarProxyRenderer;
 import com.sigma.optimisation.client.render.Phase0ShaderProbe;
+import com.sigma.optimisation.client.render.SkyLunarCalibration;
+import com.sigma.optimisation.entity.SigmaEntities;
 import com.sigma.optimisation.network.SigmaPayloads;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -21,11 +25,14 @@ import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.SheepRenderer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,6 +62,10 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                 InputConstants.KEY_F9,
                 CALIBRATION_CATEGORY
         ));
+
+        EntityRendererRegistry.register(SigmaEntities.getFigureEntityType(), CalibrationFigureRenderer::new);
+        EntityRendererRegistry.register(SigmaEntities.getDankSheepEntityType(), SheepRenderer::new);
+        FarProxyRenderer.register();
 
         Path configDir = FabricLoader.getInstance().getConfigDir();
         restoreSnapshotPath = configDir.resolve("sigma_optimisation_restore.json");
@@ -226,10 +237,58 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                     )));
                     return Command.SINGLE_SUCCESS;
                 }))
+                .then(ClientCommands.literal("sky")
+                        .then(ClientCommands.literal("normal").executes(context -> applyDevSkyMode(context.getSource(), SkyLunarCalibration.SKY_NORMAL, "normal")))
+                        .then(ClientCommands.literal("crimson").executes(context -> applyDevSkyMode(context.getSource(), SkyLunarCalibration.SKY_CRIMSON, "crimson")))
+                        .then(ClientCommands.literal("dual").executes(context -> applyDevSkyMode(context.getSource(), SkyLunarCalibration.SKY_DUAL, "dual")))
+                        .then(ClientCommands.literal("dual_crimson").executes(context -> applyDevSkyMode(context.getSource(), SkyLunarCalibration.SKY_DUAL_CRIMSON, "dual_crimson"))))
+                .then(ClientCommands.literal("proxy")
+                        .then(ClientCommands.literal("normal").executes(context -> applyDevProxy(context.getSource(), (byte) 0)))
+                        .then(ClientCommands.literal("variant").executes(context -> applyDevProxy(context.getSource(), (byte) 1)))
+                        .then(ClientCommands.literal("off").executes(context -> {
+                            ClientCalibrationState.updateProxyRender(new SigmaPayloads.LongRangeSightingPayload(
+                                    false, 0, 0.0, 0.0, 0.0, 0.0f, 0.0f, (byte) 0, 0));
+                            context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Far-plane proxy render cleared."));
+                            return Command.SINGLE_SUCCESS;
+                        })))
                 .then(ClientCommands.literal("restore").executes(context -> {
                     executeRestoreCalibration(Minecraft.getInstance());
                     return Command.SINGLE_SUCCESS;
                 }));
+    }
+
+    private static int applyDevSkyMode(FabricClientCommandSource source, byte skyMode, String label) {
+        ClientCalibrationState.DisplayLutState cur = ClientCalibrationState.getDisplayLutState();
+        float skyScale = skyMode >= SkyLunarCalibration.SKY_DUAL ? 1.5f : 1.0f;
+        ClientCalibrationState.updateDisplayLut(new SigmaPayloads.CorruptionStatePayload(
+                cur.stageIndex(),
+                cur.rollDegrees(),
+                cur.atlasSeed(),
+                cur.contrastIntensity(),
+                skyScale,
+                skyMode
+        ));
+        source.sendFeedback(Component.literal("[SigmaOptimisation] Sky calibration mode=" + label));
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static int applyDevProxy(FabricClientCommandSource source, byte variant) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return 0;
+        }
+        Vec3 look = mc.player.getLookAngle();
+        double len = Math.hypot(look.x, look.z);
+        double fx = len < 1.0E-4 ? 0.0 : look.x / len;
+        double fz = len < 1.0E-4 ? 1.0 : look.z / len;
+        double px = mc.player.getX() + fx * 28.0;
+        double py = mc.player.getY();
+        double pz = mc.player.getZ() + fz * 28.0;
+        float yaw = (float) (Math.toDegrees(Math.atan2(mc.player.getZ() - pz, mc.player.getX() - px)) - 90.0);
+        ClientCalibrationState.updateProxyRender(new SigmaPayloads.LongRangeSightingPayload(
+                true, 999, px, py, pz, yaw, 0.0f, variant, 160));
+        source.sendFeedback(Component.literal("[SigmaOptimisation] Enabled far-plane proxy variant=" + variant));
+        return Command.SINGLE_SUCCESS;
     }
 
     private static void runMacSmoke(FabricClientCommandSource source) {
