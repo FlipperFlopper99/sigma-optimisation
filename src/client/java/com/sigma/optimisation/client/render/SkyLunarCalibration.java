@@ -18,7 +18,7 @@ public final class SkyLunarCalibration {
     }
 
     public static LunarBodySpec computeSpec(byte skyMode, float skyScale) {
-        float scaleBoost = skyScale > 1.0f ? Math.min(1.35f, skyScale * 0.72f) : 1.0f;
+        float scaleBoost = skyScale > 1.0f ? Math.min(2.2f, skyScale * 0.78f) : 1.0f;
         return switch (skyMode) {
             case SKY_CRIMSON -> new LunarBodySpec(
                     true,
@@ -65,21 +65,41 @@ public final class SkyLunarCalibration {
                     0.20f,
                     0.92f
             );
-            default -> new LunarBodySpec(
-                    false,
-                    20.0f,
-                    1.0f,
-                    1.0f,
-                    1.0f,
-                    false,
-                    0.0f,
-                    0.0f,
-                    0.0f,
-                    1.0f,
-                    1.0f,
-                    1.0f,
-                    1.0f
-            );
+            default -> {
+                if (skyScale > 1.01f) {
+                    float warpedScale = Math.min(2.6f, skyScale);
+                    yield new LunarBodySpec(
+                            true,
+                            20.0f * warpedScale,
+                            0.94f,
+                            0.96f,
+                            1.0f,
+                            false,
+                            0.0f,
+                            0.0f,
+                            0.0f,
+                            1.0f,
+                            1.0f,
+                            1.0f,
+                            1.0f
+                    );
+                }
+                yield new LunarBodySpec(
+                        false,
+                        20.0f,
+                        1.0f,
+                        1.0f,
+                        1.0f,
+                        false,
+                        0.0f,
+                        0.0f,
+                        0.0f,
+                        1.0f,
+                        1.0f,
+                        1.0f,
+                        1.0f
+                );
+            }
         };
     }
 

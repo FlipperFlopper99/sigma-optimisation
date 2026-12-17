@@ -379,6 +379,27 @@ public final class ClientCalibrationState {
         return displayLutState;
     }
 
+    public static float getEffectiveCameraRollDegrees() {
+        return getEffectiveCameraRollDegrees(System.currentTimeMillis());
+    }
+
+    public static float getEffectiveCameraRollDegrees(long nowMillis) {
+        float base = displayLutState.rollDegrees();
+        if (Float.isNaN(base) || Math.abs(base) <= 1.0e-4f) {
+            return 0.0f;
+        }
+        float drift = 0.85f + 0.15f * Mth.sin((float) (nowMillis / 1400.0));
+        return clamp(base * drift, -12.0f, 12.0f);
+    }
+
+    public static boolean isItemAtlasGlitchActive() {
+        return displayLutState.atlasSeed() != 0L;
+    }
+
+    public static long getAtlasSeed() {
+        return displayLutState.atlasSeed();
+    }
+
     public static AudioPulseState getAudioPulseState() {
         return audioPulseState;
     }

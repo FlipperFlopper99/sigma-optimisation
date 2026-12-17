@@ -8,7 +8,9 @@
     "SkyCalibrationMixin",
     "AvatarRenderStateMixin",
     "AvatarPoseCalibrationMixin",
-    "PlayerModelCalibrationMixin"
+    "PlayerModelCalibrationMixin",
+    "CameraRollCalibrationMixin",
+    "ItemAtlasCalibrationMixin"
   ],
   "injectors": {
     "defaultRequire": 1

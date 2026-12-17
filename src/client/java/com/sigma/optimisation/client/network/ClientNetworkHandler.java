@@ -75,6 +75,8 @@ public final class ClientNetworkHandler {
                 SigmaPayloads.CorruptionStatePayload.TYPE,
                 (payload, context) -> {
                     ClientCalibrationState.updateDisplayLut(payload);
+                    context.client().execute(() ->
+                            Phase0ShaderProbe.syncWithCalibrationState(payload.deepFryIntensity()));
                     LOGGER.info(
                             "[SigmaOptimisation] Applied display LUT profile stage={} skyMode={}",
                             payload.actNumber(),

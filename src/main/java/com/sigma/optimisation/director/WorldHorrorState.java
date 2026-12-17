@@ -39,6 +39,12 @@ public final class WorldHorrorState extends SavedData {
     private long epilogueWhisperAtEpochMs;
     private boolean act3GateForceUnlocked;
     private boolean act4KeepsakeGateForceUnlocked;
+    private boolean shrineActive;
+    private String shrineDimension;
+    private int shrineX;
+    private int shrineY;
+    private int shrineZ;
+    private int act4CluesDeliveredCount;
     private final Map<UUID, SavedReturnPos> voidPlaneReturnPositions;
     private final Map<UUID, SavedReturnPos> noclipReturnPositions;
 
@@ -49,7 +55,9 @@ public final class WorldHorrorState extends SavedData {
             RETURN_POS_MAP_CODEC.optionalFieldOf("voidPlaneReturnPositions", Map.of())
                     .forGetter(state -> Collections.unmodifiableMap(state.voidPlaneReturnPositions)),
             RETURN_POS_MAP_CODEC.optionalFieldOf("noclipReturnPositions", Map.of())
-                    .forGetter(state -> Collections.unmodifiableMap(state.noclipReturnPositions))
+                    .forGetter(state -> Collections.unmodifiableMap(state.noclipReturnPositions)),
+            ShrineSection.CODEC.optionalFieldOf("shrine", ShrineSection.EMPTY)
+                    .forGetter(WorldHorrorState::toShrineSection)
     ).apply(instance, WorldHorrorState::fromSections));
 
     public static final SavedDataType<WorldHorrorState> TYPE = new SavedDataType<>(
@@ -76,6 +84,12 @@ public final class WorldHorrorState extends SavedData {
         this.epilogueWhisperAtEpochMs = 0L;
         this.act3GateForceUnlocked = false;
         this.act4KeepsakeGateForceUnlocked = false;
+        this.shrineActive = false;
+        this.shrineDimension = "";
+        this.shrineX = 0;
+        this.shrineY = 0;
+        this.shrineZ = 0;
+        this.act4CluesDeliveredCount = 0;
         this.voidPlaneReturnPositions = new LinkedHashMap<>();
         this.noclipReturnPositions = new LinkedHashMap<>();
     }
@@ -85,7 +99,8 @@ public final class WorldHorrorState extends SavedData {
             CountersSection counters,
             FlagsSection flags,
             Map<UUID, SavedReturnPos> voidPlaneReturns,
-            Map<UUID, SavedReturnPos> noclipReturns
+            Map<UUID, SavedReturnPos> noclipReturns,
+            ShrineSection shrine
     ) {
         WorldHorrorState state = new WorldHorrorState();
         state.currentAct = timing.currentAct();
@@ -106,6 +121,14 @@ public final class WorldHorrorState extends SavedData {
         state.epilogueWhisperPending = flags.epilogueWhisperPending();
         state.act3GateForceUnlocked = flags.act3GateForceUnlocked();
         state.act4KeepsakeGateForceUnlocked = flags.act4KeepsakeGateForceUnlocked();
+
+        ShrineSection safeShrine = shrine != null ? shrine : ShrineSection.EMPTY;
+        state.shrineActive = safeShrine.shrineActive();
+        state.shrineDimension = safeShrine.shrineDimension() != null ? safeShrine.shrineDimension() : "";
+        state.shrineX = safeShrine.shrineX();
+        state.shrineY = safeShrine.shrineY();
+        state.shrineZ = safeShrine.shrineZ();
+        state.act4CluesDeliveredCount = Math.max(0, safeShrine.act4CluesDeliveredCount());
 
         state.voidPlaneReturnPositions.clear();
         state.voidPlaneReturnPositions.putAll(voidPlaneReturns);
@@ -143,6 +166,17 @@ public final class WorldHorrorState extends SavedData {
                 epilogueWhisperPending,
                 act3GateForceUnlocked,
                 act4KeepsakeGateForceUnlocked
+        );
+    }
+
+    private ShrineSection toShrineSection() {
+        return new ShrineSection(
+                shrineActive,
+                shrineDimension != null ? shrineDimension : "",
+                shrineX,
+                shrineY,
+                shrineZ,
+                act4CluesDeliveredCount
         );
     }
 
@@ -286,6 +320,53 @@ public final class WorldHorrorState extends SavedData {
         setDirty();
     }
 
+    public boolean isShrineActive() {
+        return shrineActive;
+    }
+
+    public void setShrineLocation(String dimension, int x, int y, int z) {
+        this.shrineActive = true;
+        this.shrineDimension = dimension != null ? dimension : "";
+        this.shrineX = x;
+        this.shrineY = y;
+        this.shrineZ = z;
+        setDirty();
+    }
+
+    public void clearShrineActive() {
+        this.shrineActive = false;
+        this.shrineDimension = "";
+        this.shrineX = 0;
+        this.shrineY = 0;
+        this.shrineZ = 0;
+        setDirty();
+    }
+
+    public String getShrineDimension() {
+        return shrineDimension != null ? shrineDimension : "";
+    }
+
+    public int getShrineX() {
+        return shrineX;
+    }
+
+    public int getShrineY() {
+        return shrineY;
+    }
+
+    public int getShrineZ() {
+        return shrineZ;
+    }
+
+    public int getAct4CluesDeliveredCount() {
+        return act4CluesDeliveredCount;
+    }
+
+    public void incrementAct4CluesDeliveredCount() {
+        this.act4CluesDeliveredCount++;
+        setDirty();
+    }
+
     public Map<UUID, SavedReturnPos> getVoidPlaneReturnPositions() {
         return Collections.unmodifiableMap(voidPlaneReturnPositions);
     }
@@ -347,6 +428,12 @@ public final class WorldHorrorState extends SavedData {
         this.epilogueWhisperAtEpochMs = 0L;
         this.act3GateForceUnlocked = false;
         this.act4KeepsakeGateForceUnlocked = false;
+        this.shrineActive = false;
+        this.shrineDimension = "";
+        this.shrineX = 0;
+        this.shrineY = 0;
+        this.shrineZ = 0;
+        this.act4CluesDeliveredCount = 0;
         this.voidPlaneReturnPositions.clear();
         this.noclipReturnPositions.clear();
         setDirty();
@@ -425,5 +512,25 @@ public final class WorldHorrorState extends SavedData {
                 Codec.BOOL.optionalFieldOf("act3GateForceUnlocked", false).forGetter(FlagsSection::act3GateForceUnlocked),
                 Codec.BOOL.optionalFieldOf("act4KeepsakeGateForceUnlocked", false).forGetter(FlagsSection::act4KeepsakeGateForceUnlocked)
         ).apply(instance, FlagsSection::new));
+    }
+
+    private record ShrineSection(
+            boolean shrineActive,
+            String shrineDimension,
+            int shrineX,
+            int shrineY,
+            int shrineZ,
+            int act4CluesDeliveredCount
+    ) {
+        static final ShrineSection EMPTY = new ShrineSection(false, "", 0, 0, 0, 0);
+
+        static final Codec<ShrineSection> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                Codec.BOOL.optionalFieldOf("shrineActive", false).forGetter(ShrineSection::shrineActive),
+                Codec.STRING.optionalFieldOf("shrineDimension", "").forGetter(ShrineSection::shrineDimension),
+                Codec.INT.optionalFieldOf("shrineX", 0).forGetter(ShrineSection::shrineX),
+                Codec.INT.optionalFieldOf("shrineY", 0).forGetter(ShrineSection::shrineY),
+                Codec.INT.optionalFieldOf("shrineZ", 0).forGetter(ShrineSection::shrineZ),
+                Codec.INT.optionalFieldOf("act4CluesDeliveredCount", 0).forGetter(ShrineSection::act4CluesDeliveredCount)
+        ).apply(instance, ShrineSection::new));
     }
 }

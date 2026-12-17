@@ -6,6 +6,8 @@ import com.sigma.optimisation.config.PlayerRegistry;
 import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
 import com.sigma.optimisation.dimension.VoidPlaneManager;
+import com.sigma.optimisation.event.Act3CorruptionManager;
+import com.sigma.optimisation.event.Act4BanishmentManager;
 import com.sigma.optimisation.event.AsymmetricParanoiaManager;
 import com.sigma.optimisation.event.MoonCycleManager;
 import com.sigma.optimisation.event.Tier3PunishmentManager;
@@ -334,6 +336,12 @@ public final class AiDirectorCoordinator implements SidecarWebSocketClient.Sidec
         );
         if (actChanged) {
             ServerNetworkHandler.broadcastCorruptionState(server, state, settings);
+            HorrorAct newAct = state.getCurrentAct();
+            if (newAct == HorrorAct.ACT_3_CORRUPTION) {
+                Act3CorruptionManager.getInstance().onEnterAct3(server, state, settings);
+            } else if (newAct == HorrorAct.ACT_4_BANISHMENT) {
+                Act4BanishmentManager.getInstance().onEnterAct4(server, state, settings);
+            }
         }
 
         if (decision.cooldownSeconds() > 0) {
@@ -423,8 +431,8 @@ public final class AiDirectorCoordinator implements SidecarWebSocketClient.Sidec
 
     /**
      * Pure/testable state applicator for AI director decisions: persists dossier updates,
-     * applies global tension & wake timestamp, and evaluates safe Act 1 -> 2 / Act 2 -> 3
-     * transitions (honoring autoActProgression and the 72h active-player gate).
+     * applies global tension & wake timestamp, and evaluates safe Act 1 -> 2, Act 2 -> 3,
+     * and Act 3 -> 4 transitions (honoring autoActProgression and the 72h active-player gate).
      */
     public static boolean applyDecisionMetadataAndActGate(
             SidecarProtocol.DirectorDecision decision,
@@ -479,6 +487,13 @@ public final class AiDirectorCoordinator implements SidecarWebSocketClient.Sidec
                     eval.activeCount(),
                     eval.pendingPlayerNames()
             );
+        }
+        if (current == HorrorAct.ACT_3_CORRUPTION
+                && settings.endgame.act4ShrineEnabled
+                && !state.isShrineBanished()) {
+            state.setCurrentAct(HorrorAct.ACT_4_BANISHMENT, nowEpochMs);
+            SigmaOptimisationMod.LOGGER.info("[SigmaOptimisation] Director advanced Act 3 -> Act 4");
+            return true;
         }
         return false;
     }

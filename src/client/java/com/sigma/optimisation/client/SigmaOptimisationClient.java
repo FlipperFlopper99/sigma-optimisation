@@ -2,6 +2,7 @@ package com.sigma.optimisation.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.brigadier.Command;
+import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.sigma.optimisation.SigmaOptimisationMod;
 import com.sigma.optimisation.client.audio.AudioCacheCalibrationHook;
@@ -271,10 +272,61 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                             context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Cleared transient client markers."));
                             return Command.SINGLE_SUCCESS;
                         })))
+                .then(ClientCommands.literal("lut")
+                        .then(ClientCommands.literal("roll")
+                                .then(ClientCommands.argument("degrees", FloatArgumentType.floatArg(-12.0f, 12.0f))
+                                        .executes(context -> applyDevLut(
+                                                context.getSource(),
+                                                FloatArgumentType.getFloat(context, "degrees"),
+                                                null,
+                                                null,
+                                                "roll=" + FloatArgumentType.getFloat(context, "degrees")))))
+                        .then(ClientCommands.literal("swap")
+                                .then(ClientCommands.literal("on").executes(context -> applyDevLut(context.getSource(), null, 0x51A09C4BL, null, "swap=on")))
+                                .then(ClientCommands.literal("off").executes(context -> applyDevLut(context.getSource(), null, 0L, null, "swap=off"))))
+                        .then(ClientCommands.literal("fry")
+                                .then(ClientCommands.literal("off").executes(context -> applyDevLut(context.getSource(), null, null, 0.0f, "fry=off")))
+                                .then(ClientCommands.literal("low").executes(context -> applyDevLut(context.getSource(), null, null, 0.25f, "fry=low")))
+                                .then(ClientCommands.literal("med").executes(context -> applyDevLut(context.getSource(), null, null, 0.55f, "fry=med")))
+                                .then(ClientCommands.literal("high").executes(context -> applyDevLut(context.getSource(), null, null, 0.85f, "fry=high"))))
+                        .then(ClientCommands.literal("off").executes(context -> {
+                            Phase0ShaderProbe.setMode(Phase0ShaderProbe.Mode.OFF);
+                            ClientCalibrationState.updateDisplayLut(
+                                    new SigmaPayloads.CorruptionStatePayload(1, 0.0f, 0L, 0.0f, 1.0f, (byte) 0));
+                            context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Reset display LUT calibration."));
+                            return Command.SINGLE_SUCCESS;
+                        })))
                 .then(ClientCommands.literal("restore").executes(context -> {
                     executeRestoreCalibration(Minecraft.getInstance());
                     return Command.SINGLE_SUCCESS;
                 }));
+    }
+
+    private static int applyDevLut(
+            FabricClientCommandSource source,
+            Float rollOverride,
+            Long seedOverride,
+            Float contrastOverride,
+            String label
+    ) {
+        ClientCalibrationState.DisplayLutState cur = ClientCalibrationState.getDisplayLutState();
+        float roll = rollOverride != null ? rollOverride : cur.rollDegrees();
+        long seed = seedOverride != null ? seedOverride : cur.atlasSeed();
+        float contrast = contrastOverride != null ? contrastOverride : cur.contrastIntensity();
+        ClientCalibrationState.updateDisplayLut(new SigmaPayloads.CorruptionStatePayload(
+                Math.max(3, cur.stageIndex()),
+                roll,
+                seed,
+                contrast,
+                cur.skyScale(),
+                cur.skyMode()
+        ));
+        if (contrastOverride != null) {
+            Phase0ShaderProbe.setMode(Phase0ShaderProbe.Mode.OFF);
+            Phase0ShaderProbe.syncWithCalibrationState(contrast);
+        }
+        source.sendFeedback(Component.literal("[SigmaOptimisation] LUT calibration updated: " + label));
+        return Command.SINGLE_SUCCESS;
     }
 
     private static int applyDevBlockCue(

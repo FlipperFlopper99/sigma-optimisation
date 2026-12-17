@@ -12,6 +12,30 @@
           "target": "minecraft:main"
         }
       ],
+      "uniforms": {
+        "LutConfig": [
+          {
+            "name": "Intensity",
+            "type": "float",
+            "value": 0.55
+          },
+          {
+            "name": "ChromaticShift",
+            "type": "float",
+            "value": 1.8
+          },
+          {
+            "name": "QuantizeSteps",
+            "type": "float",
+            "value": 24.0
+          },
+          {
+            "name": "VignetteStrength",
+            "type": "float",
+            "value": 0.44
+          }
+        ]
+      },
       "output": "swap"
     },
     {

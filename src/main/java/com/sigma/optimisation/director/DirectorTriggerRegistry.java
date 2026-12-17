@@ -4,6 +4,8 @@ import com.sigma.optimisation.SigmaOptimisationMod;
 import com.sigma.optimisation.config.SettingsManager;
 import com.sigma.optimisation.config.SigmaSettings;
 import com.sigma.optimisation.dimension.VoidPlaneManager;
+import com.sigma.optimisation.event.Act3CorruptionManager;
+import com.sigma.optimisation.event.Act4BanishmentManager;
 import com.sigma.optimisation.event.AsymmetricParanoiaManager;
 import com.sigma.optimisation.event.MoonCycleManager;
 import com.sigma.optimisation.event.Tier1TensionBreakerManager;
@@ -24,8 +26,7 @@ import java.util.Optional;
 
 /**
  * Central registry for live horror triggers invocable from the OP 54-slot Chest GUI
- * (Category 7C) and /sigma trigger commands. Milestones 2-7 attach full gameplay handlers
- * via registerHandler(...).
+ * (Category 7C) and /sigma trigger commands.
  */
 public final class DirectorTriggerRegistry {
     private static final DirectorTriggerRegistry INSTANCE = new DirectorTriggerRegistry();
@@ -68,7 +69,7 @@ public final class DirectorTriggerRegistry {
         }
         TriggerHandler handler = handlers.get(id);
         if (handler == null) {
-            return recordPendingMilestoneHandler(id, targetPlayer, state, "Milestone 5-7");
+            return new TriggerResult(false, "No handler registered for trigger '" + id.getId() + "'.");
         }
         TriggerResult result = handler.execute(server, targetPlayer, state, settingsManager.get());
         if (result.executed() && state != null) {
@@ -155,23 +156,6 @@ public final class DirectorTriggerRegistry {
                     : "Chase overlay test recorded.");
         });
 
-        registerHandler(TriggerId.ACT3_DEEP_FRY_PULSE, (server, target, state, settings) -> {
-            int actNum = state != null ? state.getCurrentAct().getActNumber() : 3;
-            byte moonCode = state != null ? state.getActiveMoon().getWireCode() : (byte) 0;
-            float deepFry = (float) Math.min(1.0, settings.endgame.deepFryMaxIntensity);
-            boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.CorruptionStatePayload(
-                    actNum,
-                    2.0f,
-                    0x51A09C4BL,
-                    deepFry,
-                    moonCode >= 2 ? 1.5f : 1.0f,
-                    moonCode
-            ));
-            return new TriggerResult(true, sent
-                    ? "Sent deep-fry LUT pulse (" + deepFry + ") to " + target.getName().getString()
-                    : "Deep-fry LUT pulse recorded.");
-        });
-
         registerHandler(TriggerId.T3_SAWTOOTH_JUMPSCARE_TEST, (server, target, state, settings) -> {
             Tier1TensionBreakerManager.getInstance()
                     .recordHighIntensityScare(target.getUUID(), System.currentTimeMillis());
@@ -206,28 +190,9 @@ public final class DirectorTriggerRegistry {
         // Milestone 6 Proxmox SVC Voice Mimicry
         VoiceMimicryManager.getInstance().registerTriggerHandlers(this);
 
-        registerHandler(TriggerId.ACT3_NOCLIP_VOID_FALL, (s, t, st, cfg) ->
-                recordPendingMilestoneHandler(TriggerId.ACT3_NOCLIP_VOID_FALL, t, st, "Milestone 7"));
-    }
-
-    private static TriggerResult recordPendingMilestoneHandler(
-            TriggerId id,
-            ServerPlayer targetPlayer,
-            WorldHorrorState state,
-            String milestoneTag
-    ) {
-        if (state != null) {
-            state.setLastMajorEventEpochMs(System.currentTimeMillis());
-        }
-        String targetDesc = targetPlayer != null ? targetPlayer.getName().getString() : "global";
-        SigmaOptimisationMod.LOGGER.info(
-                "[SigmaOptimisation] Trigger {} recorded for {} (full handler lands in {})",
-                id.getId(),
-                targetDesc,
-                milestoneTag
-        );
-        return new TriggerResult(true,
-                "Recorded '" + id.getDisplayName() + "' for " + targetDesc + " (handler activates in " + milestoneTag + ").");
+        // Milestone 7 Act 3 World Corruption (all 10 effects) & Act 4 Banishment Endgame
+        Act3CorruptionManager.getInstance().registerTriggerHandlers(this);
+        Act4BanishmentManager.getInstance().registerTriggerHandlers(this);
     }
 
     @FunctionalInterface
@@ -303,7 +268,20 @@ public final class DirectorTriggerRegistry {
         PUNISH_FORCED_GAME_CLOSE("punish_forced_close", "Punishment: Forced Exit", Category.TIER_3, true),
 
         ACT3_NOCLIP_VOID_FALL("act3_noclip_void", "Act 3 Noclip Void Fall", Category.ENDGAME_VOICE_MAC, true),
+        ACT3_CAMERA_ROLL("act3_camera_roll", "Act 3 Camera Roll Surge", Category.ENDGAME_VOICE_MAC, true),
+        ACT3_ITEM_TEXTURE_SWAP("act3_item_swap", "Act 3 Item Atlas Swap", Category.ENDGAME_VOICE_MAC, true),
         ACT3_DEEP_FRY_PULSE("act3_deep_fry", "Act 3 Deep-Fry LUT Pulse", Category.ENDGAME_VOICE_MAC, true),
+        ACT3_SKY_WARP("act3_sky_warp", "Act 3 Looming Sky Warp", Category.ENDGAME_VOICE_MAC, true),
+        ACT3_AUDIO_WARP("act3_audio_warp", "Act 3 Detuned Audio Warp", Category.ENDGAME_VOICE_MAC, true),
+        ACT3_MOB_FREEZE_STARE("act3_mob_freeze_stare", "Act 3 Mob Freeze Stare", Category.ENDGAME_VOICE_MAC, true),
+        ACT3_TEXT_CORRUPTION("act3_text_corruption", "Act 3 Text & Title Glitch", Category.ENDGAME_VOICE_MAC, true),
+        ACT3_TERRAIN_FLICKER("act3_terrain_flicker", "Act 3 Terrain Flicker", Category.ENDGAME_VOICE_MAC, true),
+        ACT3_TIME_JITTER("act3_time_jitter", "Act 3 Reality Time Jitter", Category.ENDGAME_VOICE_MAC, true),
+        ACT4_DELIVER_CLUE("act4_deliver_clue", "Act 4 Deliver Clue Book", Category.ENDGAME_VOICE_MAC, true),
+        ACT4_SPAWN_KEEPSAKE("act4_spawn_keepsake", "Act 4 Spawn Cursed Keepsake", Category.ENDGAME_VOICE_MAC, true),
+        ACT4_START_SHRINE_CLIMAX("act4_shrine_climax", "Act 4 Start Shrine Climax", Category.ENDGAME_VOICE_MAC, false),
+        ACT4_COMPLETE_BANISHMENT("act4_banish_now", "Act 4 Complete Banishment", Category.ENDGAME_VOICE_MAC, false),
+        ACT4_EPILOGUE_WHISPER("act4_epilogue_whisper", "Act 4 Epilogue Whisper", Category.ENDGAME_VOICE_MAC, false),
         VOICE_MIMICRY_TEST("voice_mimicry_test", "Spatial Voice Mimicry", Category.ENDGAME_VOICE_MAC, true),
         MAC_BRIGHTNESS_PULSE("mac_brightness_pulse", "macOS Brightness Pulse", Category.ENDGAME_VOICE_MAC, true),
         MAC_VOLUME_DIP("mac_volume_dip", "macOS Safe Volume Dip", Category.ENDGAME_VOICE_MAC, true),

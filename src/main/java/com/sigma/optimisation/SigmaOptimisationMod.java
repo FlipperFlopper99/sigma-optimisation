@@ -11,6 +11,8 @@ import com.sigma.optimisation.director.HorrorSuppressionManager;
 import com.sigma.optimisation.director.WorldHorrorState;
 import com.sigma.optimisation.dimension.VoidPlaneManager;
 import com.sigma.optimisation.entity.SigmaEntities;
+import com.sigma.optimisation.event.Act3CorruptionManager;
+import com.sigma.optimisation.event.Act4BanishmentManager;
 import com.sigma.optimisation.event.AsymmetricParanoiaManager;
 import com.sigma.optimisation.event.LongRangeProxyManager;
 import com.sigma.optimisation.event.MoonCycleManager;
@@ -60,6 +62,8 @@ public class SigmaOptimisationMod implements ModInitializer {
         ServerNetworkHandler.register();
         Tier1TensionBreakerManager.getInstance().register();
         VoidPlaneManager.getInstance().register();
+        Act3CorruptionManager.getInstance().register();
+        Act4BanishmentManager.getInstance().register();
         SigmaCommands.register();
 
         SettingsManager.getInstance().addReloadListener(settings ->
@@ -86,6 +90,8 @@ public class SigmaOptimisationMod implements ModInitializer {
             Tier3ChaseManager.getInstance().reset();
             VoidPlaneManager.getInstance().reset();
             Tier3PunishmentManager.getInstance().reset();
+            Act3CorruptionManager.getInstance().reset();
+            Act4BanishmentManager.getInstance().reset();
             VoiceMimicryManager.getInstance().reset();
             AiDirectorCoordinator.getInstance().reset();
         });
@@ -121,6 +127,8 @@ public class SigmaOptimisationMod implements ModInitializer {
             Tier3ChaseManager.getInstance().reset();
             VoidPlaneManager.getInstance().reset();
             Tier3PunishmentManager.getInstance().reset();
+            Act3CorruptionManager.getInstance().reset();
+            Act4BanishmentManager.getInstance().reset();
             PlayerRegistry.getInstance().saveIfDirty();
             PlayerRegistry.getInstance().save();
             SettingsManager.getInstance().save();
@@ -138,11 +146,15 @@ public class SigmaOptimisationMod implements ModInitializer {
             ServerNetworkHandler.syncCorruptionState(player, state, SettingsManager.getInstance().get());
             VoidPlaneManager.getInstance().onPlayerJoin(server, player);
             Tier3ChaseManager.getInstance().onPlayerJoin(server, player);
+            Act3CorruptionManager.getInstance().onPlayerJoin(server, player);
+            Act4BanishmentManager.getInstance().onPlayerJoin(server, player);
         });
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ServerPlayer player = handler.getPlayer();
             UUID uuid = player.getUUID();
+            Act3CorruptionManager.getInstance().onPlayerDisconnect(server, player);
+            Act4BanishmentManager.getInstance().onPlayerDisconnect(server, player);
             Tier3ChaseManager.getInstance().onPlayerDisconnect(server, player);
             VoidPlaneManager.getInstance().onPlayerDisconnect(server, player);
             Tier3PunishmentManager.getInstance().onPlayerDisconnect(uuid);
@@ -174,6 +186,8 @@ public class SigmaOptimisationMod implements ModInitializer {
         Tier3ChaseManager.getInstance().tick(server);
         VoidPlaneManager.getInstance().tick(server);
         Tier3PunishmentManager.getInstance().tick(server);
+        Act3CorruptionManager.getInstance().tick(server);
+        Act4BanishmentManager.getInstance().tick(server);
 
         if (tickCounter % 20 != 0) {
             return;
@@ -195,6 +209,8 @@ public class SigmaOptimisationMod implements ModInitializer {
         Tier1TensionBreakerManager.getInstance().tickAutomatedDirector(server, state, settings);
         Tier2DirectorManager.getInstance().tickAutomatedDirector(server, state, settings);
         Tier3ChaseManager.getInstance().tickAutomatedDirector(server, state, settings);
+        Act3CorruptionManager.getInstance().tickOneSecond(server, state, settings);
+        Act4BanishmentManager.getInstance().tickOneSecond(server, state, settings);
         AiDirectorCoordinator.getInstance().tickOneSecond(server, state, settings);
 
         if (settings.core.masterEnabled
@@ -211,6 +227,7 @@ public class SigmaOptimisationMod implements ModInitializer {
             if (eval.unlocked()) {
                 state.setCurrentAct(HorrorAct.ACT_3_CORRUPTION, now);
                 ServerNetworkHandler.broadcastCorruptionState(server, state, settings);
+                Act3CorruptionManager.getInstance().onEnterAct3(server, state, settings);
                 LOGGER.info(
                         "[SigmaOptimisation] Act 2 -> Act 3 transition complete ({}/{} active players ready, forced={})",
                         eval.completedCount(),

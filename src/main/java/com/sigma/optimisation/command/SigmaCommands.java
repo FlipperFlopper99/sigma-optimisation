@@ -22,6 +22,8 @@ import com.sigma.optimisation.director.WorldHorrorState;
 import com.sigma.optimisation.entity.DankSheepEntity;
 import com.sigma.optimisation.entity.HerobrineEntity;
 import com.sigma.optimisation.entity.SigmaEntities;
+import com.sigma.optimisation.event.Act3CorruptionManager;
+import com.sigma.optimisation.event.Act4BanishmentManager;
 import com.sigma.optimisation.event.LongRangeProxyManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.sound.SigmaSounds;
@@ -293,11 +295,13 @@ public final class SigmaCommands {
         );
         context.getSource().sendSuccess(() -> Component.literal(String.format(
                 Locale.ROOT,
-                "[SigmaOptimisation] State: act=%s tension=%.1f moon=%s paused=%s sightings=%d chases=%d jumpscares=%d act3Gate=%s(%d/%d) act4Gate=%s(%d/%d)",
+                "[SigmaOptimisation] State: act=%s tension=%.1f moon=%s paused=%s banished=%s epiloguePending=%s sightings=%d chases=%d jumpscares=%d act3Gate=%s(%d/%d) act4Gate=%s(%d/%d)",
                 state.getCurrentAct().getId(),
                 state.getGlobalTension(),
                 state.getActiveMoon().getId(),
                 state.isDirectorPaused(),
+                state.isShrineBanished(),
+                state.isEpilogueWhisperPending(),
                 state.getTotalSightingsTriggered(),
                 state.getTotalChasesTriggered(),
                 state.getTotalJumpscaresCompleted(),
@@ -320,9 +324,24 @@ public final class SigmaCommands {
         }
         MinecraftServer server = context.getSource().getServer();
         WorldHorrorState state = WorldHorrorState.get(server);
+        SigmaSettings settings = SettingsManager.getInstance().get();
         HorrorAct act = actOpt.get();
+        if (act == HorrorAct.ACT_1_UNSETTLING || act == HorrorAct.ACT_2_ESCALATION) {
+            state.setShrineBanished(false);
+            state.setEpilogueWhisperPending(false, 0L);
+            state.clearShrineActive();
+            Act3CorruptionManager.getInstance().clearAll(server);
+            Act4BanishmentManager.getInstance().cancelClimax(server);
+        }
         state.setCurrentAct(act, System.currentTimeMillis());
-        ServerNetworkHandler.broadcastCorruptionState(server, state, SettingsManager.getInstance().get());
+        ServerNetworkHandler.broadcastCorruptionState(server, state, settings);
+        if (act == HorrorAct.ACT_3_CORRUPTION) {
+            state.setShrineBanished(false);
+            Act3CorruptionManager.getInstance().onEnterAct3(server, state, settings);
+        } else if (act == HorrorAct.ACT_4_BANISHMENT) {
+            state.setShrineBanished(false);
+            Act4BanishmentManager.getInstance().onEnterAct4(server, state, settings);
+        }
         context.getSource().sendSuccess(
                 () -> Component.literal("[SigmaOptimisation] Set current Act to " + act.getDisplayName()),
                 true
@@ -704,6 +723,8 @@ public final class SigmaCommands {
         com.sigma.optimisation.event.Tier3ChaseManager.getInstance().clearAll(server);
         com.sigma.optimisation.dimension.VoidPlaneManager.getInstance().returnAllPlayers(server);
         com.sigma.optimisation.event.Tier3PunishmentManager.getInstance().clearAll(server);
+        Act3CorruptionManager.getInstance().clearAll(server);
+        Act4BanishmentManager.getInstance().cancelClimax(server);
         int finalRemoved = removed;
         context.getSource().sendSuccess(
                 () -> Component.literal("[SigmaOptimisation] Cleared " + finalRemoved + " calibration/companion entity(s)."),

@@ -9,7 +9,8 @@
     "SpawnStateBloodMoonMixin",
     "NaturalSpawnerBloodMoonMixin",
     "LocalMobCapBloodMoonMixin",
-    "PaintingVariantAccessor"
+    "PaintingVariantAccessor",
+    "ServerGamePacketListenerAccessor"
   ],
   "injectors": {
     "defaultRequire": 1
