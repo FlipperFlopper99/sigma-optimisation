@@ -302,10 +302,26 @@ On Linux, `agy` stores OAuth session tokens via `secret-service` over D-Bus. Wit
     - Python sidecar offline suite (`director-sidecar/tests/test_phase0_offline.py`): all unit tests **PASS** (`smoke_agy` JSON envelope/schema/Tier B model fallback, 48k->16k decimation, phonetic/logprob gate, CUDA lib discovery, `mem_get_info` VRAM delta). Zero forbidden strings in `src/client/`.
   - **Phase 0 Exit Gate: PASSED (Ready for Milestone 1)** — All 5 hardware & toolchain smoke suites verified on Apple Silicon MacBook + Proxmox `NVIDIA T400 4 GB` LXC (live 2-client SVC mute/tone integration deferred to Milestone 6 multi-client testing).
 
-### [ ] Milestone 1: Core Skeleton, Stealth Disguise, Persistence & 54-Slot Chest Admin GUI
+### [x] Milestone 1: Core Skeleton, Stealth Disguise, Persistence & 54-Slot Chest Admin GUI
 - **Deliverables:** Split source-set skeleton, stealth `fabric.mod.json`/logger/keybind naming, S2C/C2S `CustomPayload` registry, persistent `WorldHorrorState` + pre-seeded `players.json` + hot-reloadable `settings.json`, and full 7-category OP-only 54-slot Chest GUI (`/sigma config` / `/so config`) including the *Player Dossiers & Live Trigger Menu*.
 - **Verification:** Non-ops see zero commands; ops can toggle/adjust any chance, pre-seed real names, and hot-reload settings in-game.
-- **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
+- **Discovered Quirks & Handoff Notes:**
+  - **Verified MC 26.3 / Fabric API `0.169.0+26.3` Shifts:**
+    - `SavedDataStorage` (renamed from `DimensionDataStorage`) accessed via `server.overworld().getDataStorage().computeIfAbsent(SavedDataType<T>)`; `SavedDataType` record constructor is `(Identifier, Supplier<T>, Codec<T>, DataFixTypes)` (`DataFixTypes` must be non-null because `readTagFromDisk` invokes `dataFixType.update(...)` unconditionally — use `DataFixTypes.SAVED_DATA_COMMAND_STORAGE`).
+    - `ChestMenu` / `AbstractContainerMenu.clicked(int slotId, int button, ContainerInput containerInput, Player player)` (`ContainerInput` replaced `ClickType`).
+    - `PayloadTypeRegistry.clientboundPlay()` and `PayloadTypeRegistry.serverboundPlay()` (renamed from `playS2C()` / `playC2S()`), accepting `StreamCodec<? super RegistryFriendlyByteBuf, T>` so `StreamCodec<FriendlyByteBuf, T>` compiles cleanly and needs zero `RegistryAccess` in unit tests.
+    - `Items` grouped collections: `Items.STAINED_GLASS_PANE.black()` / `.gray()`, `Items.BED.red()`, `Items.WOOL.white()`, `Items.DYE.red()` / `.gray()` (`ColorCollection<Item>`), and `Items.LIGHTNING_ROD.weathering().unaffected()` (`WeatheringCopperCollection<Item>`).
+    - `ServerLevel.getOverworldClockTime()` replaced `getDayTime()`; `ClickEvent.SuggestCommand` / `ClickEvent.RunCommand` are record implementations of `ClickEvent`.
+    - JUnit 5 tests instantiating `ItemStack` / `Items` on MC 26.3 must bind default item components in `@BeforeAll` via `SharedConstants.tryDetectVersion(); Bootstrap.bootStrap(); BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(VanillaRegistries.createWorldLookup()).forEach(DataComponentInitializers.PendingComponents::apply);`.
+  - **Implemented Package Layout & Stealth Contract:**
+    - `network/`: `SigmaPayloads` (all 8 S2C/C2S channels; stealth Java type `SawtoothFlashPayload` carries wire ID `sigma_optimisation:sawtooth_jumpscare`) + `ServerNetworkHandler`.
+    - `client/network/` & `client/hud/`: `ClientNetworkHandler` + `ClientCalibrationState` (zero forbidden strings; initial async `pmset`/clock telemetry sent on join; calibration reset on disconnect and `F9`).
+    - `config/` & `config/gui/`: `SigmaSettings` (with `<= -6.0 dBFS` sawtooth & `>= 2.0` heart noclip safety clamps), `SettingsManager`, `PlayerDossier`, `PlayerRegistry` (Day-1 pre-seeding, flat-map tolerance, automatic UUID migration on join), and anti-steal 7-category 54-slot `SigmaAdminChestMenu` / `AdminGuiSession` / `SigmaConfigGui` (including Player Dossiers & Live Trigger Menu).
+    - `director/` & `command/`: `HorrorAct`, `MoonMode`, `WorldHorrorState`, `ActivePlayerEvaluator`, `DirectorTriggerRegistry`, and OP-only `SigmaCommands` (`/sigma` and `/so` gated by `Permissions.COMMANDS_MODERATOR` on the root node).
+  - **Verification Results:**
+    - `JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 ./gradlew test build --no-daemon`: **PASS** (`9/9` JUnit 5 tests across `AdminGuiAndCommandsTest`, `NetworkPayloadsTest`, `PersistenceTest`, `StealthComplianceTest`; built `build/libs/sigma-optimisation-0.2.0.jar`, `202K`).
+    - Live two-boot `./gradlew runServer --no-daemon`: **PASS** (Boot 1 verified `/sigma`, `/so state`, `dossier preseed`/`addnick`/`setname`/`exempt`/`list`, `act set act2`, `trigger blood_moon`, `config reload`, `smoke svc status`, external `settings.json` edit `baseChancePercent: 25 -> 42`; Boot 2 confirmed persisted `act=act2 moon=blood_moon`, `TestFriend -> "Alex Mercer"`, and `tier1=true(42%)`).
+    - Python Phase 0 offline suite (`director-sidecar/tests/test_phase0_offline.py`): `9/9` **PASS**; client stealth audit: zero forbidden strings.
 
 ### [ ] Milestone 2: Apple Silicon macOS Bridge, Safety Restore Contract & Client Audio/Overlay Core
 - **Deliverables:** Java 25 FFM macOS controller, crash-proof restore contract + `"Reset Display & Audio Calibration"` panic keybind, 60s battery/clock telemetry, procedural 250–350 Hz sawtooth synth, distorted *Mutation* relaunch hook (`sigma_optimisation_cache.bin`), and chase/door screen vignettes + FOV zoom + HUD hide.

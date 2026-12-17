@@ -1,26 +1,34 @@
 package com.sigma.optimisation;
 
-import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.BoolArgumentType;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.context.CommandContext;
-import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.sigma.optimisation.command.SigmaCommands;
+import com.sigma.optimisation.config.PlayerRegistry;
+import com.sigma.optimisation.config.SettingsManager;
+import com.sigma.optimisation.config.SigmaSettings;
+import com.sigma.optimisation.director.ActivePlayerEvaluator;
+import com.sigma.optimisation.director.HorrorAct;
+import com.sigma.optimisation.director.WorldHorrorState;
+import com.sigma.optimisation.network.ServerNetworkHandler;
+import com.sigma.optimisation.network.SigmaPayloads;
 import com.sigma.optimisation.voice.SigmaVoicechatPlugin;
 import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
-import net.minecraft.commands.arguments.EntityArgument;
-import net.minecraft.network.chat.Component;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.Permissions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.UUID;
 
 public class SigmaOptimisationMod implements ModInitializer {
     public static final String MOD_ID = "sigma_optimisation";
     public static final Logger LOGGER = LoggerFactory.getLogger("SigmaOptimisation");
+
+    private static int tickCounter = 0;
 
     public static Identifier id(String path) {
         return Identifier.fromNamespaceAndPath(MOD_ID, path);
@@ -30,76 +38,93 @@ public class SigmaOptimisationMod implements ModInitializer {
     public void onInitialize() {
         LOGGER.info("[SigmaOptimisation] Initializing common runtime modules (MC 26.3)");
 
-        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
-            dispatcher.register(buildRootCommand("sigma"));
-            dispatcher.register(buildRootCommand("so"));
+        SigmaPayloads.registerPayloadTypes();
+        ServerNetworkHandler.register();
+        SigmaCommands.register();
+
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> {
+            SettingsManager.getInstance().loadOrCreate();
+            PlayerRegistry.getInstance().loadOrCreate();
         });
+
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            WorldHorrorState state = WorldHorrorState.get(server);
+            LOGGER.info(
+                    "[SigmaOptimisation] World state ready: act={} moon={} dossiers={}",
+                    state.getCurrentAct().getId(),
+                    state.getActiveMoon().getId(),
+                    PlayerRegistry.getInstance().getAllDossiers().size()
+            );
+        });
+
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            PlayerRegistry.getInstance().saveIfDirty();
+            PlayerRegistry.getInstance().save();
+            SettingsManager.getInstance().save();
+        });
+
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            ServerPlayer player = handler.getPlayer();
+            long now = System.currentTimeMillis();
+            PlayerRegistry.getInstance().onPlayerJoin(
+                    player.getUUID(),
+                    player.getName().getString(),
+                    now
+            );
+            WorldHorrorState state = WorldHorrorState.get(server);
+            ServerNetworkHandler.syncCorruptionState(player, state, SettingsManager.getInstance().get());
+        });
+
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            ServerPlayer player = handler.getPlayer();
+            PlayerRegistry.getInstance().onPlayerDisconnect(player.getUUID(), System.currentTimeMillis());
+            SigmaVoicechatPlugin.getInstance().setSpeakerMuted(player.getUUID(), false);
+        });
+
+        ServerTickEvents.END_SERVER_TICK.register(SigmaOptimisationMod::onEndServerTick);
     }
 
-    private static LiteralArgumentBuilder<CommandSourceStack> buildRootCommand(String rootName) {
-        return Commands.literal(rootName)
-                .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_MODERATOR))
-                .executes(context -> {
-                    context.getSource().sendSuccess(
-                            () -> Component.literal("[SigmaOptimisation] Active. Subcommands: smoke svc status | mute <player> <enabled> | tone"),
-                            false
-                    );
-                    return Command.SINGLE_SUCCESS;
-                })
-                .then(Commands.literal("smoke")
-                        .then(Commands.literal("svc")
-                                .then(Commands.literal("status").executes(SigmaOptimisationMod::executeSvcStatus))
-                                .then(Commands.literal("mute")
-                                        .then(Commands.argument("player", EntityArgument.player())
-                                                .then(Commands.argument("enabled", BoolArgumentType.bool())
-                                                        .executes(SigmaOptimisationMod::executeSvcMute))))
-                                .then(Commands.literal("tone").executes(SigmaOptimisationMod::executeSvcTone))));
-    }
-
-    private static int executeSvcStatus(CommandContext<CommandSourceStack> context) {
-        SigmaVoicechatPlugin.Stats stats = SigmaVoicechatPlugin.getInstance().getStats();
-        context.getSource().sendSuccess(
-                () -> Component.literal(String.format(
-                        "[SigmaOptimisation] Voice pipeline: ready=%s queue=%d/%d captured=%d dropped=%d cancelled=%d muted=%d",
-                        stats.apiReady(),
-                        stats.queueDepth(),
-                        SigmaVoicechatPlugin.CAPTURE_QUEUE_CAPACITY,
-                        stats.capturedPackets(),
-                        stats.droppedPackets(),
-                        stats.cancelledPackets(),
-                        stats.mutedCount()
-                )),
-                false
-        );
-        return Command.SINGLE_SUCCESS;
-    }
-
-    private static int executeSvcMute(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        ServerPlayer target = EntityArgument.getPlayer(context, "player");
-        boolean enabled = BoolArgumentType.getBool(context, "enabled");
-        SigmaVoicechatPlugin.getInstance().setSpeakerMuted(target.getUUID(), enabled);
-        context.getSource().sendSuccess(
-                () -> Component.literal(String.format(
-                        "[SigmaOptimisation] Voice buffer suppression for %s set to %s",
-                        target.getName().getString(),
-                        enabled
-                )),
-                true
-        );
-        return Command.SINGLE_SUCCESS;
-    }
-
-    private static int executeSvcTone(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        ServerPlayer player = context.getSource().getPlayerOrException();
-        boolean started = SigmaVoicechatPlugin.getInstance().playLocationalTestTone(player, 6.0);
-        if (!started) {
-            context.getSource().sendFailure(Component.literal("[SigmaOptimisation] Voice API is not ready on server."));
-            return 0;
+    private static void onEndServerTick(MinecraftServer server) {
+        tickCounter++;
+        if (tickCounter % 20 != 0) {
+            return;
         }
-        context.getSource().sendSuccess(
-                () -> Component.literal("[SigmaOptimisation] Playing spatial calibration tone 6 blocks behind player."),
-                false
-        );
-        return Command.SINGLE_SUCCESS;
+
+        long now = System.currentTimeMillis();
+        PlayerRegistry registry = PlayerRegistry.getInstance();
+        Set<UUID> onlineUuids = new LinkedHashSet<>();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            onlineUuids.add(player.getUUID());
+            registry.addPlaytimeSeconds(player.getUUID(), 1L, now);
+        }
+
+        if (tickCounter % 1200 == 0) {
+            registry.saveIfDirty();
+        }
+
+        SigmaSettings settings = SettingsManager.getInstance().get();
+        WorldHorrorState state = WorldHorrorState.get(server);
+        if (settings.core.masterEnabled
+                && settings.core.autoActProgression
+                && !state.isDirectorPaused()
+                && state.getCurrentAct() == HorrorAct.ACT_2_ESCALATION) {
+            ActivePlayerEvaluator.GateEvaluation eval = ActivePlayerEvaluator.evaluateAct3Gate(
+                    registry.getAllDossiers(),
+                    onlineUuids,
+                    settings.core,
+                    state,
+                    now
+            );
+            if (eval.unlocked()) {
+                state.setCurrentAct(HorrorAct.ACT_3_CORRUPTION, now);
+                ServerNetworkHandler.broadcastCorruptionState(server, state, settings);
+                LOGGER.info(
+                        "[SigmaOptimisation] Act 2 -> Act 3 transition complete ({}/{} active players ready, forced={})",
+                        eval.completedCount(),
+                        eval.activeCount(),
+                        eval.forcedOverride()
+                );
+            }
+        }
     }
 }

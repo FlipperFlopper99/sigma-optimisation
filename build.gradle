@@ -56,6 +56,9 @@ dependencies {
     implementation "de.maxhenkel.voicechat:voicechat-api:${project.voicechat_api_version}"
     runtimeOnly "maven.modrinth:simple-voice-chat:${project.simple_voice_chat_version}"
     runtimeOnly "maven.modrinth:sound-physics-remastered:${project.sound_physics_version}"
+
+    testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 }
 
 processResources {
@@ -80,6 +83,10 @@ java {
 tasks.withType(JavaCompile).configureEach {
     options.release.set(25)
     options.encoding = "UTF-8"
+}
+
+test {
+    useJUnitPlatform()
 }
 
 jar {

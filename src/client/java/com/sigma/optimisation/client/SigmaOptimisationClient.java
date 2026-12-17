@@ -6,7 +6,9 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.sigma.optimisation.SigmaOptimisationMod;
 import com.sigma.optimisation.client.audio.ProceduralSawtoothSynth;
 import com.sigma.optimisation.client.audio.VanillaMutationProbe;
+import com.sigma.optimisation.client.hud.ClientCalibrationState;
 import com.sigma.optimisation.client.macos.MacNativeBridge;
+import com.sigma.optimisation.client.network.ClientNetworkHandler;
 import com.sigma.optimisation.client.render.Phase0ShaderProbe;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -56,6 +58,7 @@ public class SigmaOptimisationClient implements ClientModInitializer {
         macBridge.registerShutdownHook(restoreSnapshotPath);
 
         Phase0ShaderProbe.register();
+        ClientNetworkHandler.register(macBridge, restoreSnapshotPath);
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (resetCalibrationKey.consumeClick()) {
@@ -70,6 +73,7 @@ public class SigmaOptimisationClient implements ClientModInitializer {
     }
 
     private static void executeRestoreCalibration(Minecraft client) {
+        ClientCalibrationState.resetAll();
         Phase0ShaderProbe.setMode(Phase0ShaderProbe.Mode.OFF);
         macBridge.restoreBaseline(restoreSnapshotPath);
         if (client.player != null) {
