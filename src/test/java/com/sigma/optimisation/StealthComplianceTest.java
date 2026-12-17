@@ -45,7 +45,12 @@ class StealthComplianceTest {
                 }
             }
 
-            String content = Files.readString(file, StandardCharsets.UTF_8);
+            boolean isBinaryAsset = filenameLower.endsWith(".png")
+                    || filenameLower.endsWith(".bin")
+                    || filenameLower.endsWith(".ogg");
+            String content = isBinaryAsset
+                    ? new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1)
+                    : Files.readString(file, StandardCharsets.UTF_8);
             String[] lines = content.split("\\R");
             for (int i = 0; i < lines.length; i++) {
                 String lower = lines[i].toLowerCase(Locale.ROOT);

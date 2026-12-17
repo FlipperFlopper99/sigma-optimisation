@@ -4,22 +4,28 @@ import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.sigma.optimisation.SigmaOptimisationMod;
+import com.sigma.optimisation.client.audio.AudioCacheCalibrationHook;
 import com.sigma.optimisation.client.audio.ProceduralSawtoothSynth;
 import com.sigma.optimisation.client.audio.VanillaMutationProbe;
 import com.sigma.optimisation.client.hud.ClientCalibrationState;
+import com.sigma.optimisation.client.hud.ForcedExitController;
+import com.sigma.optimisation.client.macos.ClientTelemetryScheduler;
 import com.sigma.optimisation.client.macos.MacNativeBridge;
 import com.sigma.optimisation.client.network.ClientNetworkHandler;
 import com.sigma.optimisation.client.render.Phase0ShaderProbe;
+import com.sigma.optimisation.network.SigmaPayloads;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,7 +41,9 @@ public class SigmaOptimisationClient implements ClientModInitializer {
 
     private static KeyMapping resetCalibrationKey;
     private static MacNativeBridge macBridge;
+    private static ClientTelemetryScheduler telemetryScheduler;
     private static Path restoreSnapshotPath;
+    private static Path cacheFlagPath;
 
     @Override
     public void onInitializeClient() {
@@ -48,42 +56,64 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                 CALIBRATION_CATEGORY
         ));
 
-        restoreSnapshotPath = FabricLoader.getInstance()
-                .getConfigDir()
-                .resolve("sigma_optimisation_restore.json");
+        Path configDir = FabricLoader.getInstance().getConfigDir();
+        restoreSnapshotPath = configDir.resolve("sigma_optimisation_restore.json");
+        cacheFlagPath = configDir.resolve(AudioCacheCalibrationHook.CACHE_FILE_NAME);
 
+        // Next-launch crash recovery MUST run before capturing the new baseline snapshot.
         macBridge = new MacNativeBridge();
         macBridge.restoreBaseline(restoreSnapshotPath);
         macBridge.snapshotBaseline(restoreSnapshotPath);
         macBridge.registerShutdownHook(restoreSnapshotPath);
 
+        telemetryScheduler = new ClientTelemetryScheduler(macBridge);
+        AudioCacheCalibrationHook.onClientInit(cacheFlagPath);
+
         Phase0ShaderProbe.register();
-        ClientNetworkHandler.register(macBridge, restoreSnapshotPath);
+        ClientNetworkHandler.register(macBridge, restoreSnapshotPath, cacheFlagPath, telemetryScheduler);
+
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            telemetryScheduler.shutdown();
+            AudioCacheCalibrationHook.cancelActivePlayback();
+            ProceduralSawtoothSynth.stopAllActivePlayback();
+            ClientCalibrationState.resetAll();
+            macBridge.restoreBaseline(restoreSnapshotPath);
+            macBridge.shutdown();
+        });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (resetCalibrationKey.consumeClick()) {
                 executeRestoreCalibration(client);
             }
+            ClientCalibrationState.tick();
+            AudioCacheCalibrationHook.onClientTick(client, cacheFlagPath);
+            ForcedExitController.tick(client);
         });
 
         if (Boolean.getBoolean("sigma.phase0")) {
             ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-                    dispatcher.register(buildPhase0Command()));
+                    dispatcher.register(buildDevDiagnosticCommand()));
         }
     }
 
     private static void executeRestoreCalibration(Minecraft client) {
+        ForcedExitController.cancelPendingExit();
+        AudioCacheCalibrationHook.cancelActivePlayback();
+        ProceduralSawtoothSynth.stopAllActivePlayback();
         ClientCalibrationState.resetAll();
         Phase0ShaderProbe.setMode(Phase0ShaderProbe.Mode.OFF);
         macBridge.restoreBaseline(restoreSnapshotPath);
-        if (client.player != null) {
-            client.player.sendSystemMessage(
-                    Component.literal("[SigmaOptimisation] Display and audio calibration restored.")
-            );
+        if (client != null) {
+            client.updateTitle();
+            if (client.player != null) {
+                client.player.sendSystemMessage(
+                        Component.literal("[SigmaOptimisation] Display and audio calibration restored.")
+                );
+            }
         }
     }
 
-    private static LiteralArgumentBuilder<FabricClientCommandSource> buildPhase0Command() {
+    private static LiteralArgumentBuilder<FabricClientCommandSource> buildDevDiagnosticCommand() {
         return ClientCommands.literal("so_smoke")
                 .then(ClientCommands.literal("mac").executes(context -> {
                     runMacSmoke(context.getSource());
@@ -105,6 +135,21 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                             context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Display LUT disabled."));
                             return Command.SINGLE_SUCCESS;
                         })))
+                .then(ClientCommands.literal("overlay")
+                        .then(ClientCommands.literal("chase").executes(context -> {
+                            ClientCalibrationState.updateEdgeVignette(new SigmaPayloads.ChaseOverlayPayload(
+                                    true, 0.78f, 0.48f, 0.86f, true, 120
+                            ));
+                            context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Edge pacing overlay enabled (120 ticks)."));
+                            return Command.SINGLE_SUCCESS;
+                        }))
+                        .then(ClientCommands.literal("off").executes(context -> {
+                            ClientCalibrationState.updateEdgeVignette(new SigmaPayloads.ChaseOverlayPayload(
+                                    false, 0.0f, 0.0f, 1.0f, false, 0
+                            ));
+                            context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Edge pacing overlay cleared."));
+                            return Command.SINGLE_SUCCESS;
+                        })))
                 .then(ClientCommands.literal("audio")
                         .then(ClientCommands.literal("sawtooth").executes(context -> {
                             short[] pcm = ProceduralSawtoothSynth.generateSweptSawtooth(250.0, 350.0, 1.2, 1.0f);
@@ -115,6 +160,18 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                                     pcm.length,
                                     peakDbfs
                             )));
+                            return Command.SINGLE_SUCCESS;
+                        }))
+                        .then(ClientCommands.literal("flash").executes(context -> {
+                            SigmaPayloads.SawtoothFlashPayload flashPayload = new SigmaPayloads.SawtoothFlashPayload(
+                                    250.0f, 350.0f, 950, 1.0f, true, (byte) 0
+                            );
+                            ClientCalibrationState.recordAudioPulse(flashPayload);
+                            Minecraft mc = Minecraft.getInstance();
+                            float masterVol = mc.options.getSoundSourceVolume(SoundSource.MASTER);
+                            ProceduralSawtoothSynth.playSweptSawtooth(250.0f, 350.0f, 950, 1.0f, masterVol);
+                            macBridge.flashMaxBrightness(950, restoreSnapshotPath);
+                            context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Triggered -6 dBFS audio + luminance pulse."));
                             return Command.SINGLE_SUCCESS;
                         }))
                         .then(ClientCommands.literal("mutation").executes(context -> {
@@ -132,6 +189,43 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                             )));
                             return Command.SINGLE_SUCCESS;
                         })))
+                .then(ClientCommands.literal("cache")
+                        .then(ClientCommands.literal("arm").executes(context -> {
+                            boolean ok = AudioCacheCalibrationHook.writeArmedFlag(cacheFlagPath);
+                            context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Cache calibration flag armed=" + ok));
+                            return Command.SINGLE_SUCCESS;
+                        }))
+                        .then(ClientCommands.literal("status").executes(context -> {
+                            context.getSource().sendFeedback(Component.literal(String.format(
+                                    "[SigmaOptimisation] Cache flag valid=%s pending=%s active=%s",
+                                    AudioCacheCalibrationHook.isArmedFlagValid(cacheFlagPath),
+                                    AudioCacheCalibrationHook.isPendingRelaunchPlayback(),
+                                    AudioCacheCalibrationHook.isPlaybackActive()
+                            )));
+                            return Command.SINGLE_SUCCESS;
+                        }))
+                        .then(ClientCommands.literal("trigger").executes(context -> {
+                            AudioCacheCalibrationHook.writeArmedFlag(cacheFlagPath);
+                            AudioCacheCalibrationHook.onClientInit(cacheFlagPath);
+                            if (AudioCacheCalibrationHook.consumeArmedFlag(cacheFlagPath)) {
+                                VanillaMutationProbe.playRelaunchCalibrationAsync(Minecraft.getInstance(), null, null);
+                            }
+                            context.getSource().sendFeedback(Component.literal("[SigmaOptimisation] Triggered startup audio stream calibration."));
+                            return Command.SINGLE_SUCCESS;
+                        })))
+                .then(ClientCommands.literal("telemetry").executes(context -> {
+                    SigmaPayloads.ClientTelemetryPayload snap = telemetryScheduler.collectTelemetrySnapshot();
+                    context.getSource().sendFeedback(Component.literal(String.format(
+                            "[SigmaOptimisation] Telemetry: time=%02d:%02d battery=%d%% onBattery=%s mac=%s ffm=%s",
+                            snap.localHour(),
+                            snap.localMinute(),
+                            snap.batteryPercent(),
+                            snap.onBatteryPower(),
+                            snap.macOs(),
+                            snap.ffmAvailable()
+                    )));
+                    return Command.SINGLE_SUCCESS;
+                }))
                 .then(ClientCommands.literal("restore").executes(context -> {
                     executeRestoreCalibration(Minecraft.getInstance());
                     return Command.SINGLE_SUCCESS;
@@ -148,13 +242,13 @@ public class SigmaOptimisationClient implements ClientModInitializer {
         if (initialBrightness.isPresent()) {
             float b0 = (float) initialBrightness.getAsDouble();
             float dipped = Math.max(0.10f, b0 - 0.15f);
-            brightnessDipOk = macBridge.setBrightness(dipped);
+            brightnessDipOk = macBridge.pulseBrightness(dipped, 1200, restoreSnapshotPath);
         }
 
         boolean volumeDipOk = false;
         if (initialVolume.isPresent()) {
             int v0 = initialVolume.getAsInt();
-            volumeDipOk = macBridge.dipOutputVolume(Math.max(0, v0 - 5));
+            volumeDipOk = macBridge.dipOutputVolume(Math.max(0, v0 - 5), restoreSnapshotPath);
         }
 
         Minecraft mc = Minecraft.getInstance();
@@ -162,12 +256,12 @@ public class SigmaOptimisationClient implements ClientModInitializer {
 
         Thread restoreWorker = new Thread(() -> {
             try {
-                Thread.sleep(1200L);
+                Thread.sleep(1300L);
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             } finally {
                 macBridge.restoreBaseline(restoreSnapshotPath);
-                mc.execute(() -> mc.getWindow().setTitle("Minecraft 26.3"));
+                mc.execute(mc::updateTitle);
             }
         }, "sigma-mac-smoke-restore");
         restoreWorker.setDaemon(true);

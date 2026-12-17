@@ -2,8 +2,6 @@ package com.sigma.optimisation.client.render;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.sigma.optimisation.SigmaOptimisationMod;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -15,9 +13,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Phase 0.2 Renderpearl post-effect and HUD vignette probe.
+ * Renderpearl post-effect and HUD vignette calibration helper.
  * Exercises GameRenderer.END_OF_FRAME_POST_EFFECT (MC 26.3 Shaderc -> Metal/GLSL/Vulkan path)
- * plus a zero-shader HudElementRegistry fallback vignette.
+ * plus a zero-shader HUD vignette fallback rendered through HudCalibrationMixin.
  */
 public final class Phase0ShaderProbe {
     public enum Mode {
@@ -36,10 +34,7 @@ public final class Phase0ShaderProbe {
     }
 
     public static void register() {
-        HudElementRegistry.addLast(
-                SigmaOptimisationMod.id("calib_vignette"),
-                Phase0ShaderProbe::renderHudFallback
-        );
+        // Rendered via HudCalibrationMixin so HUD suppression never hides or double-draws calibration overlays.
     }
 
     public static void setMode(Mode nextMode) {
@@ -65,7 +60,7 @@ public final class Phase0ShaderProbe {
         return mode;
     }
 
-    private static void renderHudFallback(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
+    public static void renderHudFallbackIfActive(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
         if (mode != Mode.HUD_FALLBACK) {
             return;
         }

@@ -17,8 +17,8 @@ import java.util.Optional;
 
 /**
  * Probes Minecraft's built-in C418 Mutation music asset via ResourceManager + JOrbisAudioStream
- * and runs lightweight client-side DSP (0.85x pitch slowdown, soft-clip, 10-bit quantization,
- * and -6 dBFS limiter) without bundling any external audio files.
+ * and applies lightweight client-side DSP (slowdown/tape-drift, soft-clip, 10-bit quantization,
+ * and -6 dBFS brickwall limiter) without bundling any external audio files.
  */
 public final class VanillaMutationProbe {
     public static final Identifier MUTATION_RESOURCE =
@@ -26,7 +26,11 @@ public final class VanillaMutationProbe {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("SigmaOptimisation");
     private static final double MAX_CLIP_SECONDS = 6.0;
+    private static final double RELAUNCH_CLIP_SECONDS = 14.0;
     private static final double PITCH_SPEED_RATIO = 0.85;
+    private static final double TAPE_BASE_SPEED_RATIO = 0.83;
+    private static final double TAPE_DRIFT_DEPTH = 0.016;
+    private static final double TAPE_DRIFT_HZ = 0.35;
     private static final double AUDIBLE_WINDOW_RMS_THRESHOLD = 0.05; // -26.0 dBFS
     private static final double MAX_SCAN_SECONDS = 75.0;
     private static final double TARGET_PRE_SAT_RMS = 0.28; // -11.1 dBFS before saturation & -6 dBFS ceiling
@@ -93,6 +97,84 @@ public final class VanillaMutationProbe {
         }
     }
 
+    public static void playRelaunchCalibrationAsync(
+            Minecraft mc,
+            Runnable onStarted,
+            Runnable onFinished
+    ) {
+        if (mc == null) {
+            if (onFinished != null) {
+                onFinished.run();
+            }
+            return;
+        }
+        Thread worker = new Thread(() -> {
+            boolean handedToPlayback = false;
+            try {
+                Optional<Resource> resourceOpt = mc.getResourceManager().getResource(MUTATION_RESOURCE);
+                if (resourceOpt.isEmpty()) {
+                    LOGGER.warn("[SigmaOptimisation] Audio calibration asset unavailable");
+                    return;
+                }
+                try (InputStream is = resourceOpt.get().open();
+                     JOrbisAudioStream stream = new JOrbisAudioStream(is)) {
+                    AudioFormat fmt = stream.getFormat();
+                    ByteBuffer pcmBuf = stream.readAll();
+                    int channels = Math.max(1, fmt.getChannels());
+                    float sampleRate = fmt.getSampleRate();
+
+                    short[] sourceSamples = readLittleEndianShorts(pcmBuf);
+                    CalibrationResult calibration = applyCalibrationDsp(
+                            sourceSamples,
+                            channels,
+                            sampleRate,
+                            RELAUNCH_CLIP_SECONDS,
+                            true
+                    );
+                    short[] processed = calibration.samples();
+                    if (processed.length == 0) {
+                        return;
+                    }
+
+                    float masterVol = mc.options.getSoundSourceVolume(SoundSource.MASTER);
+                    if (masterVol <= 0.001f) {
+                        return;
+                    }
+                    float playbackGain = Math.max(0.55f, Math.min(1.0f, masterVol));
+                    short[] scaled = new short[processed.length];
+                    for (int i = 0; i < processed.length; i++) {
+                        scaled[i] = ProceduralSawtoothSynth.brickwallLimit(processed[i] * playbackGain);
+                    }
+
+                    if (onStarted != null) {
+                        onStarted.run();
+                    }
+                    LOGGER.info(
+                            "[SigmaOptimisation] Running startup audio buffer calibration (start={}s peak={} dBFS)",
+                            String.format("%.1f", calibration.startSeconds()),
+                            String.format("%.2f", calibration.peakDbfs())
+                    );
+                    handedToPlayback = true;
+                    ProceduralSawtoothSynth.playPcmAsync(
+                            scaled,
+                            sampleRate,
+                            channels,
+                            "sigma-relaunch-audio",
+                            onFinished
+                    );
+                }
+            } catch (Throwable t) {
+                LOGGER.warn("[SigmaOptimisation] Startup audio calibration skipped: {}", t.getMessage());
+            } finally {
+                if (!handedToPlayback && onFinished != null) {
+                    onFinished.run();
+                }
+            }
+        }, "sigma-audio-relaunch-prep");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
     private static short[] readLittleEndianShorts(ByteBuffer buffer) {
         ByteBuffer dup = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
         int count = dup.remaining() / 2;
@@ -104,8 +186,18 @@ public final class VanillaMutationProbe {
     }
 
     public static CalibrationResult applyCalibrationDsp(short[] input, int channels, float sampleRate) {
+        return applyCalibrationDsp(input, channels, sampleRate, MAX_CLIP_SECONDS, false);
+    }
+
+    public static CalibrationResult applyCalibrationDsp(
+            short[] input,
+            int channels,
+            float sampleRate,
+            double maxClipSeconds,
+            boolean applyTapeDrift
+    ) {
         int chCount = Math.max(1, channels);
-        if (input == null || input.length == 0 || sampleRate <= 0.0f) {
+        if (input == null || input.length == 0 || sampleRate <= 0.0f || maxClipSeconds <= 0.0) {
             return new CalibrationResult(new short[0], 0.0, 1.0, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY);
         }
         int inputFrames = input.length / chCount;
@@ -113,11 +205,12 @@ public final class VanillaMutationProbe {
             return new CalibrationResult(new short[0], 0.0, 1.0, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY);
         }
 
+        double maxSpeedBound = applyTapeDrift ? (TAPE_BASE_SPEED_RATIO + TAPE_DRIFT_DEPTH) : PITCH_SPEED_RATIO;
         int maxOutFrames = Math.min(
-                (int) Math.round(sampleRate * MAX_CLIP_SECONDS),
-                Math.max(1, (int) Math.floor((inputFrames - 1) / PITCH_SPEED_RATIO))
+                (int) Math.round(sampleRate * maxClipSeconds),
+                Math.max(1, (int) Math.floor((inputFrames - 1) / maxSpeedBound))
         );
-        int sourceSpanFrames = Math.min(inputFrames, Math.max(1, (int) Math.ceil(maxOutFrames * PITCH_SPEED_RATIO)));
+        int sourceSpanFrames = Math.min(inputFrames, Math.max(1, (int) Math.ceil(maxOutFrames * maxSpeedBound)));
         int maxStartFrame = Math.max(0, Math.min(inputFrames - sourceSpanFrames, (int) Math.round(sampleRate * MAX_SCAN_SECONDS)));
         int stepFrames = Math.max(1, (int) Math.round(sampleRate));
 
@@ -125,25 +218,37 @@ public final class VanillaMutationProbe {
         int highestStart = 0;
         double highestRms = -1.0;
         boolean foundAudible = false;
+        int onsetSpanFrames = Math.min(sourceSpanFrames, Math.max(1, (int) Math.round(sampleRate * 2.0)));
+        double onsetThreshold = AUDIBLE_WINDOW_RMS_THRESHOLD * 0.70;
 
         for (int start = 0; start <= maxStartFrame; start += stepFrames) {
             double candSumSq = 0.0;
             int candCount = 0;
+            double onsetSumSq = 0.0;
+            int onsetCount = 0;
             int endFrame = Math.min(inputFrames, start + sourceSpanFrames);
+            int onsetEndFrame = Math.min(endFrame, start + onsetSpanFrames);
             for (int f = start; f < endFrame; f += 4) {
                 int base = f * chCount;
+                boolean inOnset = f < onsetEndFrame;
                 for (int ch = 0; ch < chCount; ch++) {
                     double n = input[base + ch] / 32767.0;
-                    candSumSq += n * n;
+                    double sq = n * n;
+                    candSumSq += sq;
                     candCount++;
+                    if (inOnset) {
+                        onsetSumSq += sq;
+                        onsetCount++;
+                    }
                 }
             }
             double candRms = candCount > 0 ? Math.sqrt(candSumSq / candCount) : 0.0;
+            double onsetRms = onsetCount > 0 ? Math.sqrt(onsetSumSq / onsetCount) : 0.0;
             if (candRms > highestRms) {
                 highestRms = candRms;
                 highestStart = start;
             }
-            if (candRms >= AUDIBLE_WINDOW_RMS_THRESHOLD) {
+            if (candRms >= AUDIBLE_WINDOW_RMS_THRESHOLD && onsetRms >= onsetThreshold) {
                 bestStart = start;
                 foundAudible = true;
                 break;
@@ -175,19 +280,24 @@ public final class VanillaMutationProbe {
                 : Math.min(MAX_MAKEUP_GAIN, Math.max(1.0, TARGET_PRE_SAT_RMS / Math.max(srcRms, 1e-4)));
 
         short[] out = new short[maxOutFrames * chCount];
-        int fadeFrames = Math.max(1, (int) (sampleRate * 0.06));
+        int fadeInFrames = applyTapeDrift && maxClipSeconds >= 8.0
+                ? Math.max(1, (int) (sampleRate * 0.25))
+                : Math.max(1, (int) (sampleRate * 0.06));
+        int fadeOutFrames = applyTapeDrift && maxClipSeconds >= 8.0
+                ? Math.max(1, (int) (sampleRate * 1.20))
+                : Math.max(1, (int) (sampleRate * 0.06));
 
+        double srcPos = bestStart;
         for (int frame = 0; frame < maxOutFrames; frame++) {
-            double srcPos = bestStart + frame * PITCH_SPEED_RATIO;
             int idx0 = Math.min(inputFrames - 1, (int) srcPos);
             int idx1 = Math.min(inputFrames - 1, idx0 + 1);
-            double frac = srcPos - idx0;
+            double frac = Math.max(0.0, srcPos - idx0);
 
             double env = 1.0;
-            if (frame < fadeFrames) {
-                env = (double) frame / fadeFrames;
-            } else if (frame > maxOutFrames - fadeFrames) {
-                env = (double) (maxOutFrames - frame) / fadeFrames;
+            if (frame < fadeInFrames) {
+                env = (double) frame / fadeInFrames;
+            } else if (frame > maxOutFrames - fadeOutFrames) {
+                env = Math.max(0.0, (double) (maxOutFrames - frame) / fadeOutFrames);
             }
 
             for (int ch = 0; ch < chCount; ch++) {
@@ -201,6 +311,14 @@ public final class VanillaMutationProbe {
                 double quantized = Math.round(saturated * 512.0) / 512.0;
                 double limited = quantized * env * ProceduralSawtoothSynth.MAX_LINEAR_AMPLITUDE;
                 out[frame * chCount + ch] = ProceduralSawtoothSynth.brickwallLimit(limited * 32767.0);
+            }
+
+            if (applyTapeDrift) {
+                double tSec = frame / (double) sampleRate;
+                double speedRatio = TAPE_BASE_SPEED_RATIO + TAPE_DRIFT_DEPTH * Math.sin(2.0 * Math.PI * TAPE_DRIFT_HZ * tSec);
+                srcPos += speedRatio;
+            } else {
+                srcPos += PITCH_SPEED_RATIO;
             }
         }
 

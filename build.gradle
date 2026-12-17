@@ -85,8 +85,35 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = "UTF-8"
 }
 
+sourceSets {
+    clientTest {
+        java {
+            srcDir "src/clientTest/java"
+        }
+        resources {
+            srcDir "src/clientTest/resources"
+        }
+        compileClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.compileClasspath + configurations.testCompileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.runtimeClasspath + configurations.testRuntimeClasspath
+    }
+}
+
 test {
     useJUnitPlatform()
+}
+
+tasks.register("clientTest", Test) {
+    description = "Runs unit and integration tests for the split client source set."
+    group = "verification"
+    testClassesDirs = sourceSets.clientTest.output.classesDirs
+    classpath = sourceSets.clientTest.runtimeClasspath
+    useJUnitPlatform()
+    jvmArgs "--enable-native-access=ALL-UNNAMED"
+    shouldRunAfter tasks.named("test")
+}
+
+tasks.named("check") {
+    dependsOn tasks.named("clientTest")
 }
 
 jar {

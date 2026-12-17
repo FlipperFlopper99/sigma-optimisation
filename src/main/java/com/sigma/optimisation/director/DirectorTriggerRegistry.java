@@ -78,6 +78,9 @@ public final class DirectorTriggerRegistry {
 
         // macOS hardware / calibration directives
         registerHandler(TriggerId.MAC_BRIGHTNESS_PULSE, (server, target, state, settings) -> {
+            if (settings != null && (!settings.integration.macBridgeEnabled || !settings.integration.macBrightnessControlEnabled)) {
+                return new TriggerResult(false, "MAC brightness control is disabled in settings.");
+            }
             boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.MacDirectivePayload(
                     SigmaPayloads.MacDirectivePayload.Action.PULSE_BRIGHTNESS,
                     0.20f,
@@ -89,6 +92,9 @@ public final class DirectorTriggerRegistry {
                     : "Target client lacks payload channel; MAC brightness pulse recorded.");
         });
         registerHandler(TriggerId.MAC_VOLUME_DIP, (server, target, state, settings) -> {
+            if (settings != null && (!settings.integration.macBridgeEnabled || !settings.integration.macVolumeDipEnabled)) {
+                return new TriggerResult(false, "MAC output volume dip is disabled in settings.");
+            }
             boolean sent = ServerNetworkHandler.send(target, new SigmaPayloads.MacDirectivePayload(
                     SigmaPayloads.MacDirectivePayload.Action.DIP_VOLUME,
                     0.0f,

@@ -10,6 +10,9 @@ import javax.sound.sampled.LineUnavailableException;
 import javax.sound.sampled.SourceDataLine;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Pure-Java procedural audio buffer synthesizer with a strict -6.0 dBFS
@@ -21,6 +24,8 @@ public final class ProceduralSawtoothSynth {
     public static final short MAX_PCM_SAMPLE = (short) Math.floor(MAX_LINEAR_AMPLITUDE * 32767.0); // 16422
 
     private static final Logger LOGGER = LoggerFactory.getLogger("SigmaOptimisation");
+    private static final Set<SourceDataLine> ACTIVE_LINES = ConcurrentHashMap.newKeySet();
+    private static final AtomicLong PLAYBACK_EPOCH = new AtomicLong(0L);
 
     private ProceduralSawtoothSynth() {
     }
@@ -71,6 +76,26 @@ public final class ProceduralSawtoothSynth {
         return samples;
     }
 
+    public static void playSweptSawtooth(
+            float startFreqHz,
+            float endFreqHz,
+            int durationMs,
+            float gainScale,
+            float masterVolume
+    ) {
+        if (masterVolume <= 0.001f) {
+            return;
+        }
+        double startHz = clampDouble(startFreqHz, 40.0, 2000.0, 250.0);
+        double endHz = clampDouble(endFreqHz, 40.0, 2000.0, 350.0);
+        int clampedMs = Math.max(50, Math.min(4000, durationMs > 0 ? durationMs : 950));
+        float clampedScale = Math.max(0.0f, Math.min(1.0f, gainScale));
+        float masterFloor = Math.max(0.50f, Math.min(1.0f, masterVolume));
+        float effectiveGain = Math.max(0.0f, Math.min(1.0f, clampedScale * masterFloor));
+        short[] pcm = generateSweptSawtooth(startHz, endHz, clampedMs / 1000.0, effectiveGain);
+        playPcmAsync(pcm, SAMPLE_RATE, 1, "sigma-sawtooth-calib", null);
+    }
+
     public static short brickwallLimit(double sampleValue) {
         long rounded = Math.round(sampleValue);
         if (rounded > MAX_PCM_SAMPLE) {
@@ -83,6 +108,9 @@ public final class ProceduralSawtoothSynth {
     }
 
     public static double measurePeakDbfs(short[] samples) {
+        if (samples == null || samples.length == 0) {
+            return Double.NEGATIVE_INFINITY;
+        }
         int maxAbs = 0;
         for (short s : samples) {
             int abs = s == Short.MIN_VALUE ? 32767 : Math.abs((int) s);
@@ -121,33 +149,89 @@ public final class ProceduralSawtoothSynth {
     }
 
     public static void playPcmAsync(short[] samples, float sampleRate, int channels, String threadName) {
+        playPcmAsync(samples, sampleRate, channels, threadName, null);
+    }
+
+    public static void playPcmAsync(
+            short[] samples,
+            float sampleRate,
+            int channels,
+            String threadName,
+            Runnable onFinished
+    ) {
         if (samples == null || samples.length == 0) {
+            if (onFinished != null) {
+                onFinished.run();
+            }
             return;
         }
         byte[] pcmBytes = toLittleEndianBytes(samples);
+        long myEpoch = PLAYBACK_EPOCH.get();
         Thread worker = new Thread(() -> {
             AudioFormat format = new AudioFormat(sampleRate, 16, channels, true, false);
             DataLine.Info info = new DataLine.Info(SourceDataLine.class, format);
             if (!AudioSystem.isLineSupported(info)) {
                 LOGGER.warn("[SigmaOptimisation] Audio line format unsupported ({} Hz, {} ch)", sampleRate, channels);
+                if (onFinished != null) {
+                    onFinished.run();
+                }
                 return;
             }
-            try (SourceDataLine line = (SourceDataLine) AudioSystem.getLine(info)) {
+            SourceDataLine line = null;
+            try {
+                line = (SourceDataLine) AudioSystem.getLine(info);
                 line.open(format);
+                ACTIVE_LINES.add(line);
                 line.start();
                 int offset = 0;
                 int chunk = 4096;
-                while (offset < pcmBytes.length) {
+                while (offset < pcmBytes.length && PLAYBACK_EPOCH.get() == myEpoch) {
                     int toWrite = Math.min(chunk, pcmBytes.length - offset);
                     offset += line.write(pcmBytes, offset, toWrite);
                 }
-                line.drain();
+                if (PLAYBACK_EPOCH.get() == myEpoch) {
+                    line.drain();
+                } else {
+                    line.flush();
+                }
                 line.stop();
             } catch (LineUnavailableException | IllegalArgumentException ex) {
                 LOGGER.warn("[SigmaOptimisation] Audio buffer playback skipped: {}", ex.getMessage());
+            } finally {
+                if (line != null) {
+                    ACTIVE_LINES.remove(line);
+                    try {
+                        line.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (onFinished != null) {
+                    onFinished.run();
+                }
             }
-        }, threadName);
+        }, threadName != null && !threadName.isBlank() ? threadName : "sigma-audio-worker");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    public static void stopAllActivePlayback() {
+        PLAYBACK_EPOCH.incrementAndGet();
+        for (SourceDataLine line : ACTIVE_LINES) {
+            try {
+                line.stop();
+                line.flush();
+                line.close();
+            } catch (Throwable ignored) {
+            } finally {
+                ACTIVE_LINES.remove(line);
+            }
+        }
+    }
+
+    private static double clampDouble(double val, double min, double max, double fallback) {
+        if (Double.isNaN(val) || Double.isInfinite(val)) {
+            return fallback;
+        }
+        return Math.max(min, Math.min(max, val));
     }
 }

@@ -2,7 +2,10 @@
   "required": true,
   "package": "com.sigma.optimisation.client.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": [],
+  "client": [
+    "CameraFovMixin",
+    "HudCalibrationMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   },

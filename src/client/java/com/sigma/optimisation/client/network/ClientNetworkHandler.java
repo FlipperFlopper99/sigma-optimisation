@@ -1,21 +1,22 @@
 package com.sigma.optimisation.client.network;
 
+import com.sigma.optimisation.client.audio.AudioCacheCalibrationHook;
+import com.sigma.optimisation.client.audio.ProceduralSawtoothSynth;
 import com.sigma.optimisation.client.hud.ClientCalibrationState;
+import com.sigma.optimisation.client.hud.ForcedExitController;
+import com.sigma.optimisation.client.macos.ClientTelemetryScheduler;
 import com.sigma.optimisation.client.macos.MacNativeBridge;
 import com.sigma.optimisation.client.render.Phase0ShaderProbe;
 import com.sigma.optimisation.network.SigmaPayloads;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.minecraft.client.Minecraft;
+import net.minecraft.sounds.SoundSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
-import java.time.LocalTime;
-import java.util.Locale;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Registers client-side S2C payload receivers and connection lifecycle hooks.
@@ -23,13 +24,24 @@ import java.util.regex.Pattern;
  */
 public final class ClientNetworkHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger("SigmaOptimisation");
-    private static final Pattern BATTERY_PERCENT_PATTERN = Pattern.compile("(\\d{1,3})%");
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
 
     private ClientNetworkHandler() {
     }
 
     public static void register(MacNativeBridge macBridge, Path restoreSnapshotPath) {
+        Path cacheFlagPath = restoreSnapshotPath != null
+                ? restoreSnapshotPath.resolveSibling(AudioCacheCalibrationHook.CACHE_FILE_NAME)
+                : Path.of("config", AudioCacheCalibrationHook.CACHE_FILE_NAME);
+        register(macBridge, restoreSnapshotPath, cacheFlagPath, new ClientTelemetryScheduler(macBridge));
+    }
+
+    public static void register(
+            MacNativeBridge macBridge,
+            Path restoreSnapshotPath,
+            Path cacheFlagPath,
+            ClientTelemetryScheduler telemetryScheduler
+    ) {
         if (!REGISTERED.compareAndSet(false, true)) {
             return;
         }
@@ -72,34 +84,76 @@ public final class ClientNetworkHandler {
         );
         ClientPlayNetworking.registerGlobalReceiver(
                 SigmaPayloads.SawtoothFlashPayload.TYPE,
-                (payload, context) -> {
-                    ClientCalibrationState.recordAudioPulse(payload);
-                    LOGGER.info(
-                            "[SigmaOptimisation] Received audio buffer calibration sweep {}->{} Hz",
-                            payload.startFreqHz(),
-                            payload.endFreqHz()
-                    );
-                }
+                (payload, context) -> handleSawtoothFlash(payload, context, macBridge, restoreSnapshotPath)
         );
         ClientPlayNetworking.registerGlobalReceiver(
                 SigmaPayloads.ForcedExitPayload.TYPE,
                 (payload, context) -> {
-                    ClientCalibrationState.recordExitNotice(payload.disconnectMessage());
-                    LOGGER.info("[SigmaOptimisation] Recorded session termination calibration notice");
+                    LOGGER.info("[SigmaOptimisation] Executing session termination calibration sequence");
+                    ForcedExitController.triggerForcedExit(
+                            context.client(),
+                            payload,
+                            macBridge,
+                            restoreSnapshotPath,
+                            cacheFlagPath
+                    );
                 }
         );
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            ForcedExitController.cancelPendingExit();
+            AudioCacheCalibrationHook.cancelActivePlayback();
             macBridge.snapshotBaseline(restoreSnapshotPath);
-            dispatchInitialTelemetryAsync(client, macBridge);
+            telemetryScheduler.start(client);
         });
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            telemetryScheduler.stop();
+            AudioCacheCalibrationHook.cancelActivePlayback();
+            ProceduralSawtoothSynth.stopAllActivePlayback();
+            String preservedExitReason = ForcedExitController.isExiting()
+                    ? ClientCalibrationState.getPendingExitReason()
+                    : "";
             ClientCalibrationState.resetAll();
-            Phase0ShaderProbe.setMode(Phase0ShaderProbe.Mode.OFF);
+            if (!preservedExitReason.isEmpty()) {
+                ClientCalibrationState.recordExitNotice(preservedExitReason);
+            }
             macBridge.restoreBaseline(restoreSnapshotPath);
+            client.execute(() -> {
+                Phase0ShaderProbe.setMode(Phase0ShaderProbe.Mode.OFF);
+                client.updateTitle();
+            });
             LOGGER.info("[SigmaOptimisation] Restored display and audio calibration on disconnect");
         });
+    }
+
+    private static void handleSawtoothFlash(
+            SigmaPayloads.SawtoothFlashPayload payload,
+            ClientPlayNetworking.Context context,
+            MacNativeBridge macBridge,
+            Path restoreSnapshotPath
+    ) {
+        ClientCalibrationState.recordAudioPulse(payload);
+        LOGGER.info(
+                "[SigmaOptimisation] Received audio buffer calibration sweep {}->{} Hz",
+                payload.startFreqHz(),
+                payload.endFreqHz()
+        );
+
+        Minecraft client = context.client();
+        float masterVol = client.options.getSoundSourceVolume(SoundSource.MASTER);
+        ProceduralSawtoothSynth.playSweptSawtooth(
+                payload.startFreqHz(),
+                payload.endFreqHz(),
+                payload.durationMs(),
+                payload.gainScale(),
+                masterVol
+        );
+
+        if (payload.maxBrightnessFlash() && macBridge != null) {
+            int flashMs = Math.max(120, Math.min(4_000, payload.durationMs() > 0 ? payload.durationMs() : 950));
+            macBridge.flashMaxBrightness(flashMs, restoreSnapshotPath);
+        }
     }
 
     private static void handleMacDirective(
@@ -110,72 +164,45 @@ public final class ClientNetworkHandler {
     ) {
         LOGGER.info("[SigmaOptimisation] Processing hardware calibration directive action={}", payload.action());
         switch (payload.action()) {
-            case RESTORE_ALL, RESTORE_BRIGHTNESS, RESTORE_VOLUME -> {
-                macBridge.restoreBaseline(restoreSnapshotPath);
-                context.client().execute(() -> {
-                    if (payload.action() == SigmaPayloads.MacDirectivePayload.Action.RESTORE_ALL) {
-                        ClientCalibrationState.resetAll();
-                        Phase0ShaderProbe.setMode(Phase0ShaderProbe.Mode.OFF);
-                        context.client().getWindow().setTitle("Minecraft 26.3");
-                    }
-                });
+            case SET_BRIGHTNESS -> macBridge.applyBrightnessTarget(
+                    payload.floatParam(),
+                    payload.intParam(),
+                    true,
+                    restoreSnapshotPath
+            );
+            case PULSE_BRIGHTNESS -> macBridge.pulseBrightness(
+                    payload.floatParam(),
+                    payload.intParam() > 0 ? payload.intParam() : 1200,
+                    restoreSnapshotPath
+            );
+            case RESTORE_BRIGHTNESS -> macBridge.restoreBrightness(restoreSnapshotPath);
+            case DIP_VOLUME -> {
+                int targetVol = payload.intParam() >= 0
+                        ? payload.intParam()
+                        : Math.round(Math.max(0.0f, Math.min(1.0f, payload.floatParam())) * 100.0f);
+                macBridge.dipOutputVolume(targetVol, restoreSnapshotPath);
             }
+            case RESTORE_VOLUME -> macBridge.restoreVolume(restoreSnapshotPath);
             case SET_WINDOW_TITLE -> context.client().execute(() -> {
                 if (!payload.textParam().isBlank()) {
                     context.client().getWindow().setTitle(payload.textParam());
                 }
             });
-            case RESET_WINDOW_TITLE -> context.client().execute(() ->
-                    context.client().getWindow().setTitle("Minecraft 26.3")
-            );
-            default -> {
-                // Full brightness pulsing, volume dipping, and low-volume speech synthesis are wired in Milestone 2.
-                LOGGER.debug("[SigmaOptimisation] Cached hardware directive action={}", payload.action());
+            case RESET_WINDOW_TITLE -> context.client().execute(() -> context.client().updateTitle());
+            case WHISPER_TTS -> {
+                float vol = payload.floatParam() > 0.0f ? payload.floatParam() : 0.15f;
+                macBridge.speakWhisper(payload.textParam(), vol);
+            }
+            case RESTORE_ALL -> {
+                ForcedExitController.cancelPendingExit();
+                ProceduralSawtoothSynth.stopAllActivePlayback();
+                macBridge.restoreBaseline(restoreSnapshotPath);
+                context.client().execute(() -> {
+                    ClientCalibrationState.resetAll();
+                    Phase0ShaderProbe.setMode(Phase0ShaderProbe.Mode.OFF);
+                    context.client().updateTitle();
+                });
             }
         }
-    }
-
-    private static void dispatchInitialTelemetryAsync(
-            net.minecraft.client.Minecraft client,
-            MacNativeBridge macBridge
-    ) {
-        Thread worker = new Thread(() -> {
-            LocalTime now = LocalTime.now();
-            int batteryPercent = -1;
-            boolean onBattery = false;
-
-            Optional<String> battOpt = macBridge.readBatterySummary();
-            if (battOpt.isPresent()) {
-                String summary = battOpt.get();
-                onBattery = summary.toLowerCase(Locale.ROOT).contains("battery power")
-                        || summary.toLowerCase(Locale.ROOT).contains("discharging");
-                Matcher matcher = BATTERY_PERCENT_PATTERN.matcher(summary);
-                if (matcher.find()) {
-                    try {
-                        batteryPercent = Math.max(0, Math.min(100, Integer.parseInt(matcher.group(1))));
-                    } catch (NumberFormatException ignored) {
-                        batteryPercent = -1;
-                    }
-                }
-            }
-
-            SigmaPayloads.ClientTelemetryPayload telemetry = new SigmaPayloads.ClientTelemetryPayload(
-                    now.getHour(),
-                    now.getMinute(),
-                    batteryPercent,
-                    onBattery,
-                    macBridge.isMacOs(),
-                    macBridge.isFfmAvailable()
-            );
-
-            client.execute(() -> {
-                if (ClientPlayNetworking.canSend(SigmaPayloads.ClientTelemetryPayload.TYPE)) {
-                    ClientPlayNetworking.send(telemetry);
-                    LOGGER.debug("[SigmaOptimisation] Sent client telemetry profile");
-                }
-            });
-        }, "sigma-telemetry-init");
-        worker.setDaemon(true);
-        worker.start();
     }
 }
