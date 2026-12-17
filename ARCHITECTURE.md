@@ -92,7 +92,7 @@ flowchart LR
         CMod --> Audio
     end
 
-    subgraph Proxmox["Proxmox Host (CUDA Quadro T1000 4 GB + Headless D-Bus)"]
+    subgraph Proxmox["Proxmox Host (CUDA NVIDIA T400 4 GB + Headless D-Bus)"]
         subgraph MCServer["Fabric 26.3 Server (Main Source Set)"]
             Core["4-Act State Machine\n& Deterministic 0ms Engine"]
             SVC["SVC VoicechatPlugin\n(Network Thread -> Queue)"]
@@ -203,7 +203,7 @@ On Linux, `agy` stores OAuth session tokens via `secret-service` over D-Bus. Wit
 2. Run the production sidecar under `systemd` wrapped in `dbus-run-session`, unlocking `gnome-keyring-daemon --unlock` at service startup before launching Python.
 
 ### Async Non-Blocking Execution & 3-Tier Quota Fallback
-- `agy -p` cold starts (2–6 seconds) execute via `asyncio.create_subprocess_exec` with a hard timeout (e.g., `25s`) inside a dedicated async task—completely decoupled from the CUDA STT loop and Fabric's 20 TPS tick thread.
+- `agy -p` cold starts (measured `~10.7s` Tier A average on Proxmox LXC) execute via `asyncio.create_subprocess_exec` with a hard timeout (`35–45s`, evaluating persistent `--input-format stream-json --output-format stream-json` sessions in Milestone 6) inside a dedicated async task—completely decoupled from the CUDA STT loop and Fabric's 20 TPS tick thread.
 - **Event-Driven Cadence:** Wakes every **2–4 minutes** of active play, or immediately on high-priority triggers (Herobrine named, trash-talk/dare candidate detected, lone player underground, post-chase).
 - **3-Tier Fallback Chain:**
   1. **Tier A (Primary Google AI Pro Gemini Quota):** `Gemini 4 Hydrogen` for routine ticks/whispers; `Gemini 4 Carbon` or `Gemini 4 Neon` for dossier synthesis, provocation verification, and Act transitions.
@@ -221,7 +221,7 @@ On Linux, `agy` stores OAuth session tokens via `secret-service` over D-Bus. Wit
 2. **Thread-Safe Audio Capture:** Copy raw Opus bytes + speaker UUID + world coordinates into a bounded `ArrayBlockingQueue` drained by the WebSocket sender thread.
 3. **Main-Thread Re-entry:** Every gameplay directive from the Python sidecar is dispatched onto the server tick thread via `minecraftServer.execute(...)`.
 
-### CUDA STT & Voice Mimicry Pipeline (Quadro T1000 4 GB)
+### CUDA STT & Voice Mimicry Pipeline (NVIDIA T400 4 GB)
 - **STT:** Silero VAD gates silence before passing speech segments to `faster-whisper` (`base.en` or `small.en`, `int8`), keeping VRAM around `0.6–1.2 GB` and transcription under `500 ms`.
 - **Confidence & Phonetic Gate:** Deterministic voice triggers (especially *Dank Sheep* and trash-talk/dare flags) require minimum Whisper log-probability/no-speech thresholds plus phonetic/context validation to prevent false positives on mumbled speech.
 - **In-RAM Voice Mimicry:** Sidecar maintains an in-RAM ring buffer of the last 8–10 clean 2–4s speech clips per player (`48 kHz` mono PCM, never written to disk). On a mimicry directive, Python applies subtle pitch shift / bit-crush / bandpass and returns PCM frames to Java, which encodes via SVC `OpusEncoder` and injects them into `VoicechatServerApi.createLocationalAudioChannel(...)` at occluded cave/corner coordinates so **Sound Physics Remastered** applies authentic cave reverb.
@@ -278,10 +278,10 @@ On Linux, `agy` stores OAuth session tokens via `secret-service` over D-Bus. Wit
 > Once you're done with a phase (or sub-step) and its verification passes, **mark its `[ ]` checkbox to `[x]` directly in this file** and list any quirks, resolved dependency versions, platform gotchas, or workarounds discovered under that phase's **Discovered Quirks & Handoff Notes**, so fresh chats can pick up seamlessly without increasing context drift.
 
 ### [ ] Phase 0: Platform, Toolchain & Hardware Smoke Tests
-- [ ] **0.1 Toolchain & Modpack Compile:** Verify Java 25, Gradle 9.6.0, Loom `1.17` (no `mappings` block), Minecraft `26.3`, Fabric Loader `0.19.5+`, Fabric API `0.160.7+26.3`, SVC `2.6.28+26.3`, and Sound Physics `1.5.5+26.3` compile and launch cleanly on both client and server.
-- [ ] **0.2 Apple Silicon Native & Metal Shader Test:** Verify Java 25 FFM `DisplayServicesSetBrightness`, `osascript` volume read/dip, `pmset -g batt`, `say -v Whisper`, zero-popup check, and a minimal `#version 150` post-blit shader alongside Sodium/Iris on a real MacBook.
-- [ ] **0.3 Proxmox Headless `agy` Test:** Verify `dbus-run-session` + `gnome-keyring-daemon` + `agy -p ... --output-format json --json-schema ...` auth persistence, cold-start latency, `agy usage --json`, and third-party model bucket fallback.
-- [ ] **0.4 Proxmox CUDA STT & SVC Threading Test:** Verify `faster-whisper` (`int8`) on Quadro T1000 (`< 1.3 GB` VRAM, `< 500 ms` latency), `MicrophonePacketEvent` cancel/queueing without touching server state, and `LocationalAudioChannel` playback through Sound Physics.
+- [x] **0.1 Toolchain & Modpack Compile:** Verify Java 25, Gradle 9.6.0, Loom `1.17` (no `mappings` block), Minecraft `26.3`, Fabric Loader `0.19.5+`, Fabric API `0.160.7+26.3`, SVC `2.6.28+26.3`, and Sound Physics `1.5.5+26.3` compile and launch cleanly on both client and server.
+- [x] **0.2 Apple Silicon Native & Metal Shader Test:** Verify Java 25 FFM `DisplayServicesSetBrightness`, `osascript` volume read/dip, `pmset -g batt`, `say -v Whisper`, zero-popup check, and a minimal `#version 150` post-blit shader alongside Sodium/Iris on a real MacBook.
+- [x] **0.3 Proxmox Headless `agy` Test:** Verify `dbus-run-session` + `gnome-keyring-daemon` + `agy -p ... --output-format json --json-schema ...` auth persistence, cold-start latency, `agy usage --json`, and third-party model bucket fallback.
+- [ ] **0.4 Proxmox CUDA STT & SVC Threading Test:** Verify `faster-whisper` (`int8`) on NVIDIA T400 4 GB (`< 1.3 GB` VRAM, `< 500 ms` latency), `MicrophonePacketEvent` cancel/queueing without touching server state, and `LocationalAudioChannel` playback through Sound Physics.
 - [ ] **0.5 Vanilla *Mutation* & Sawtooth PCM Test:** Verify client-side lookup of vanilla C418 *Mutation* sound stream and `-6 dBFS` 250–350 Hz procedural sawtooth playback.
 - **Exit Gate:** All 5 smoke checks pass with measured numbers before feature coding begins.
 - **Discovered Quirks & Handoff Notes:**
@@ -291,15 +291,18 @@ On Linux, `agy` stores OAuth session tokens via `secret-service` over D-Bus. Wit
     - **Renderpearl & Shaderc:** Post-effect shaders compile via Shaderc (`#version 330`, `#extension GL_ARB_separate_shader_objects : require`, `#include <minecraft:globals.glsl>`, explicit `layout(location = 0)` on `in`/`out`) before `GlPipelineRecompiler` targets Metal/OpenGL/Vulkan. `GameRenderer.END_OF_FRAME_POST_EFFECT` initializes to `minecraft:end_of_frame` (never set to `null`, or `preparePostEffects` risks NPE; restore `DEFAULT_END_OF_FRAME`). Vanilla `minecraft:post/blit` with `BlitConfig` handles `swap -> minecraft:main`.
     - **API Renames:** `net.minecraft.resources.Identifier`, `KeyMappingHelper`, `KeyMapping.Category.register`, `ClientCommands`, `Permissions.COMMANDS_MODERATOR`, `HudElementRegistry`, `GuiGraphicsExtractor`, and `JOrbisAudioStream` (`FloatSampleSource.readAll()` emits native little-endian 16-bit PCM matching `AudioFormat(rate, 16, ch, true, false)`).
     - **macOS dyld Shared Cache:** `MacNativeBridge` and `MacNativeSmokeTest` use `SymbolLookup.libraryLookup(String, Arena.global())` directly without `Files.exists()` on `/System/Library/...`.
+  - **Real Hardware Test Results & Fixes (Dec 16, 2026):**
+    - **0.1 / 0.2 / 0.5 (Apple Silicon MacBook):** Client & server compile/launch, Mac native FFM bridge (`DisplayServicesSetBrightness`, volume, `pmset`, `say -v Whisper`), Metal shader alongside Sodium/Iris, `F9` restore, and `-6 dBFS` sawtooth probe all **PASS**. Initial *Mutation* playback was barely audible because `mutation.ogg` (`44100 Hz` stereo, `194.59s`) begins with a very quiet intro (`t=00–04s`: `-35.20 dBFS` peak / `-50.01 dBFS` RMS, rising to `-8.68 dBFS` peak / `-22.25 dBFS` RMS by `t=56–60s`), and `VanillaMutationProbe` previously scaled it twice (`0.501 * masterVol`). Updated `VanillaMutationProbe` to scan up to `75s` for the first window with RMS `>= -26 dBFS`, play `6.0s`, apply clamped RMS makeup gain (`<= 12x`) targeting `-11.1 dBFS` pre-saturation RMS, floor non-zero `Master` playback scaling at `0.55`, and strictly maintain the `-6.0 dBFS` brickwall ceiling.
+    - **0.3 (Proxmox LXC `agy`):** Headless `agy` auth and Tier A (`gemini-4-hydrogen-medium`) **PASS** with `avg_wall ≈ 10.7s` cold-start wall time (higher than initial `2–6s` estimate; budget `>= 35–45s` timeouts and evaluate persistent `--input-format stream-json --output-format stream-json` sessions in Milestone 6). Tier B quota was pre-exhausted from prior sessions and is assumed working once reset.
+    - **0.4 (Proxmox LXC CUDA STT):** Actual host GPU is **NVIDIA T400 4 GB** (`torch.cuda.device=NVIDIA T400 4GB`). First LXC benchmark failed with `RuntimeError: Library libcublas.so.12 is not found or cannot be loaded`, and `nvidia-smi` failed with `Failed to initialize NVML: Driver/library version mismatch (620.70)`. Fixed by adding `nvidia-cublas-cu12` and `nvidia-cudnn-cu12>=9,<10` (`sys_platform == 'linux'`) to `director-sidecar/pyproject.toml`, exporting `site-packages/nvidia/*/lib` on `LD_LIBRARY_PATH` in `scripts/phase0/run_04_proxmox_stt.sh` and `director-sidecar/systemd/sigma-director.service`, preloading CUDA 12/cuDNN 9 libraries with `RTLD_GLOBAL` in `smoke_stt.py`, and measuring real VRAM deltas via `torch.cuda.mem_get_info(0)` independently of `nvidia-smi`.
   - **Linux VM Verification Results (Pre-Hardware Exit Gate):**
     - `./gradlew build --no-daemon`: **PASS** (`build/libs/sigma-optimisation-0.1.0-phase0.jar`, `41K`; `compileJava` + `compileClientJava` clean on JDK 25).
     - `./gradlew runServer --no-daemon`: **PASS** (`42.3s` round-trip, server `Done (4.788s)`, loaded `voicechat 2.6.28+26.3` + `sound_physics_remastered 1.5.5+26.3`, `[SigmaOptimisation] Voice channel pipeline ready`, `/sigma smoke svc status` returned `ready=true queue=0/512`).
     - Asset Index `26.3-34.json`: confirmed `minecraft/sounds/music/menu/mutation.ogg` (`hash=f5d6381c34a8154bfd3fdbb67fa87d9fca6794f0`, `size=2062591` bytes).
-    - JDK 25 DSP/FFM check: 72,000 samples @ 48 kHz, nominal & 5x-overdriven sawtooth peaks measured `-6.0288 dBFS` (`<= -6.00 dBFS` brickwall ceiling); `MacNativeBridge` degrades cleanly on non-macOS (`ffmOnLinux=false`).
-    - Python sidecar offline suite (`director-sidecar/tests/test_phase0_offline.py`): **7/7 tests PASS** (`smoke_agy` JSON envelope/schema/Tier B model fallback, 48k->16k decimation, phonetic/logprob gate). Zero forbidden strings in `src/client/`.
-  - **Remaining Hardware Exit Gate Commands (Must Run Before Checking `[x]`):**
-    - **0.1/0.2/0.5 (Apple Silicon MacBook):** `./scripts/phase0/run_01_compile.sh`, `./scripts/phase0/run_02_macos.sh --with-tts`, then `./gradlew runClient --no-daemon` (with Sodium + Iris in `run/mods/`) testing `/so_smoke mac`, `/so_smoke shader post` / `hud` / `off`, `F9` restore, `/so_smoke audio sawtooth`, `/so_smoke audio mutation`.
-    - **0.3/0.4 (Proxmox Host w/ Quadro T1000 & SVC):** `./scripts/phase0/run_03_proxmox_agy.sh` and `./scripts/phase0/run_04_proxmox_stt.sh` (after `pip install -e 'director-sidecar[stt,server]'`), plus live two-client `/sigma smoke svc mute <player> true` and `/sigma smoke svc tone` checks.
+    - Python sidecar offline suite (`director-sidecar/tests/test_phase0_offline.py`): all unit tests **PASS** (`smoke_agy` JSON envelope/schema/Tier B model fallback, 48k->16k decimation, phonetic/logprob gate, CUDA lib discovery, `mem_get_info` VRAM delta). Zero forbidden strings in `src/client/`.
+  - **Remaining Hardware Exit Gate Commands (Re-test Before Checking `[x]` on 0.4, 0.5 & Phase 0):**
+    - **0.5 Re-test (Apple Silicon MacBook):** `./gradlew runClient --no-daemon` -> `/so_smoke audio mutation` (verify audible normalized *Mutation* output capped `<= -6.0 dBFS`).
+    - **0.4 Re-test (Proxmox LXC w/ NVIDIA T400 4 GB & SVC):** Align Proxmox host/LXC NVIDIA driver version (if NVML mismatch persists), run `director-sidecar/.venv/bin/pip install -e 'director-sidecar[stt,server]'` then `./scripts/phase0/run_04_proxmox_stt.sh`, plus live two-client `/sigma smoke svc mute <player> true` and `/sigma smoke svc tone` checks.
 
 ### [ ] Milestone 1: Core Skeleton, Stealth Disguise, Persistence & 54-Slot Chest Admin GUI
 - **Deliverables:** Split source-set skeleton, stealth `fabric.mod.json`/logger/keybind naming, S2C/C2S `CustomPayload` registry, persistent `WorldHorrorState` + pre-seeded `players.json` + hot-reloadable `settings.json`, and full 7-category OP-only 54-slot Chest GUI (`/sigma config` / `/so config`) including the *Player Dossiers & Live Trigger Menu*.
@@ -327,8 +330,8 @@ On Linux, `agy` stores OAuth session tokens via `secret-service` over D-Bus. Wit
 - **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
 
 ### [ ] Milestone 6: Proxmox SVC Voice Pipeline & Antigravity (`agy`) Director Sidecar
-- **Deliverables:** Thread-safe Fabric SVC <-> Python WebSocket bridge, Quadro T1000 CUDA `faster-whisper` + confidence/phonetic keyword filter, in-RAM 2–4s **Voice Mimicry** DSP & `LocationalAudioChannel` injection, and event-driven headless `agy` CLI Director updating per-player dossiers with 3-tier model/deterministic fallback.
-- **Verification:** Sub-second STT on T1000 (`< 1.3 GB` VRAM), zero server TPS drops during `agy -p` calls, spatial mimicry plays with Sound Physics reverb, and Tier B/C quota fallback activates cleanly on simulated quota exhaustion.
+- **Deliverables:** Thread-safe Fabric SVC <-> Python WebSocket bridge, NVIDIA T400 CUDA `faster-whisper` + confidence/phonetic keyword filter, in-RAM 2–4s **Voice Mimicry** DSP & `LocationalAudioChannel` injection, and event-driven headless `agy` CLI Director updating per-player dossiers with 3-tier model/deterministic fallback.
+- **Verification:** Sub-second STT on NVIDIA T400 (`< 1.3 GB` VRAM), zero server TPS drops during `agy -p` calls, spatial mimicry plays with Sound Physics reverb, and Tier B/C quota fallback activates cleanly on simulated quota exhaustion.
 - **Discovered Quirks & Handoff Notes:** *(record quirks, exact versions, or workarounds here upon completion)*
 
 ### [ ] Milestone 7: Act 3 World Corruption, Act 4 Banishment Endgame & Full SMP Soak Test

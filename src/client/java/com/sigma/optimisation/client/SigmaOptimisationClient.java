@@ -116,12 +116,14 @@ public class SigmaOptimisationClient implements ClientModInitializer {
                         .then(ClientCommands.literal("mutation").executes(context -> {
                             VanillaMutationProbe.ProbeResult res = VanillaMutationProbe.probeAndPlay(true);
                             context.getSource().sendFeedback(Component.literal(String.format(
-                                    "[SigmaOptimisation] Stream probe: found=%s rate=%.0fHz ch=%d bytes=%d peak=%.2f dBFS (%s)",
+                                    "[SigmaOptimisation] Stream probe: found=%s rate=%.0fHz ch=%d bytes=%d start=%.1fs peak=%.2f dBFS rms=%.1f dBFS (%s)",
                                     res.found(),
                                     res.sampleRate(),
                                     res.channels(),
                                     res.decodedBytes(),
+                                    res.startSeconds(),
                                     res.peakDbfs(),
+                                    res.rmsDbfs(),
                                     res.detail()
                             )));
                             return Command.SINGLE_SUCCESS;

@@ -21,7 +21,7 @@ User=sigma
 WorkingDirectory=/opt/sigma-director
 Environment=PYTHONUNBUFFERED=1
 Environment=CUDA_VISIBLE_DEVICES=0
-ExecStart=/usr/bin/dbus-run-session -- /bin/bash -c 'set -euo pipefail; eval "$(printf "\\n" | gnome-keyring-daemon --unlock --components=secrets)"; export $(gnome-keyring-daemon --start --components=secrets 2>/dev/null || true); exec /opt/sigma-director/.venv/bin/python -m sigma_director.main'
+ExecStart=/usr/bin/dbus-run-session -- /bin/bash -c 'set -euo pipefail; eval "$(printf "\\n" | gnome-keyring-daemon --unlock --components=secrets)"; export $(gnome-keyring-daemon --start --components=secrets 2>/dev/null || true); for d in /opt/sigma-director/.venv/lib/python*/site-packages/nvidia/*/lib; do if [ -d "$d" ]; then LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; done; export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"; exec /opt/sigma-director/.venv/bin/python -m sigma_director.main'
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15

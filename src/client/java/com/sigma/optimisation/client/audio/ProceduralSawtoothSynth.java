@@ -96,6 +96,22 @@ public final class ProceduralSawtoothSynth {
         return 20.0 * Math.log10(maxAbs / 32767.0);
     }
 
+    public static double measureRmsDbfs(short[] samples) {
+        if (samples == null || samples.length == 0) {
+            return Double.NEGATIVE_INFINITY;
+        }
+        double sumSq = 0.0;
+        for (short s : samples) {
+            double norm = s / 32767.0;
+            sumSq += norm * norm;
+        }
+        double rms = Math.sqrt(sumSq / samples.length);
+        if (rms <= 0.0) {
+            return Double.NEGATIVE_INFINITY;
+        }
+        return 20.0 * Math.log10(rms);
+    }
+
     public static byte[] toLittleEndianBytes(short[] samples) {
         ByteBuffer buf = ByteBuffer.allocate(samples.length * 2).order(ByteOrder.LITTLE_ENDIAN);
         for (short s : samples) {

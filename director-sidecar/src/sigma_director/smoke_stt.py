@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import math
 import re
+import site
 import struct
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import wave
@@ -200,16 +203,113 @@ def _load_wav_48k_or_16k(path: Path) -> list[float]:
     raise ValueError(f"Unsupported sample rate {rate} Hz (expected 48000 or 16000)")
 
 
-def _query_nvidia_smi() -> str:
+def discover_nvidia_lib_dirs(search_roots: list[Path] | None = None) -> list[Path]:
+    """
+    Find installed NVIDIA CUDA/cuDNN wheel `lib` directories (e.g. `nvidia/cublas/lib`)
+    without relying on namespace package `__file__` attributes.
+    """
+    roots: list[Path] = []
+    if search_roots is not None:
+        roots.extend(Path(r) for r in search_roots)
+    else:
+        candidates: list[str] = []
+        if hasattr(site, "getsitepackages"):
+            try:
+                candidates.extend(site.getsitepackages())
+            except Exception:
+                pass
+        if hasattr(site, "getusersitepackages"):
+            try:
+                user_site = site.getusersitepackages()
+                if user_site:
+                    candidates.append(user_site)
+            except Exception:
+                pass
+        sys_paths = sysconfig.get_paths()
+        for key in ("purelib", "platlib"):
+            val = sys_paths.get(key)
+            if val:
+                candidates.append(val)
+        seen_roots: set[str] = set()
+        for item in candidates:
+            if item and item not in seen_roots:
+                seen_roots.add(item)
+                roots.append(Path(item))
+
+    discovered: dict[str, Path] = {}
+    for root in roots:
+        nvidia_dir = root / "nvidia"
+        if not nvidia_dir.is_dir():
+            continue
+        for lib_dir in sorted(nvidia_dir.glob("*/lib")):
+            if lib_dir.is_dir():
+                resolved = str(lib_dir.resolve())
+                if resolved not in discovered:
+                    discovered[resolved] = lib_dir
+    return sorted(discovered.values(), key=lambda p: str(p))
+
+
+def preload_cuda_shared_libs(lib_dirs: list[Path] | None = None) -> list[str]:
+    """
+    Preload CUDA 12 / cuDNN 9 shared libraries via RTLD_GLOBAL on Linux before importing
+    faster_whisper/ctranslate2 so dlopen finds pip-installed libraries even without ldconfig.
+    """
+    if not sys.platform.startswith("linux"):
+        return []
+    dirs = lib_dirs if lib_dirs is not None else discover_nvidia_lib_dirs()
+    target_libs = (
+        "libcublasLt.so.12",
+        "libcublas.so.12",
+        "libcudnn.so.9",
+        "libcudnn_ops.so.9",
+        "libcudnn_cnn.so.9",
+    )
+    loaded: list[str] = []
+    for lib_name in target_libs:
+        for d in dirs:
+            candidate = d / lib_name
+            if candidate.is_file():
+                try:
+                    ctypes.CDLL(str(candidate), mode=ctypes.RTLD_GLOBAL)
+                    loaded.append(lib_name)
+                    break
+                except OSError:
+                    continue
+    return loaded
+
+
+def compute_cuda_vram_delta_mb(free_before_bytes: int, free_after_bytes: int, total_bytes: int) -> dict[str, float]:
+    mib = 1024.0 * 1024.0
+    total_mb = max(0.0, total_bytes / mib)
+    used_before_mb = max(0, total_bytes - free_before_bytes) / mib
+    used_after_mb = max(0, total_bytes - free_after_bytes) / mib
+    delta_mb = max(0.0, used_after_mb - used_before_mb)
+    return {
+        "total_mb": total_mb,
+        "used_before_mb": used_before_mb,
+        "used_after_mb": used_after_mb,
+        "delta_mb": delta_mb,
+    }
+
+
+def _query_nvidia_smi() -> tuple[str, str | None]:
     try:
-        out = subprocess.check_output(
+        res = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader"],
+            capture_output=True,
             text=True,
             timeout=5,
+            check=False,
         )
-        return out.strip()
-    except Exception:
-        return "unavailable"
+    except Exception as exc:
+        return ("unavailable", str(exc))
+
+    combined = "\n".join(part.strip() for part in (res.stderr, res.stdout) if part and part.strip())
+    if res.returncode == 0 and res.stdout.strip():
+        return (res.stdout.strip(), None)
+    if "Driver/library version mismatch" in combined:
+        return ("nvml-mismatch", combined)
+    return ("unavailable", combined or f"exit={res.returncode}")
 
 
 def run_cuda_benchmark(
@@ -219,6 +319,8 @@ def run_cuda_benchmark(
     max_vram_mb: float,
     max_latency_ms: float,
 ) -> int:
+    loaded_libs = preload_cuda_shared_libs()
+
     try:
         import numpy as np  # type: ignore
         import torch  # type: ignore
@@ -236,23 +338,46 @@ def run_cuda_benchmark(
         print("[FAIL] CUDA is not available to PyTorch on this host.", file=sys.stderr)
         return 1
 
-    print(f"[Phase 0.4] GPU: {_query_nvidia_smi()} | torch.cuda.device={torch.cuda.get_device_name(0)}")
+    smi_status, smi_detail = _query_nvidia_smi()
+    print(f"[Phase 0.4] GPU: {smi_status} | torch.cuda.device={torch.cuda.get_device_name(0)}")
+    if loaded_libs:
+        print(f"[Phase 0.4] Preloaded CUDA runtime libs: {', '.join(loaded_libs)}")
+    if smi_status == "nvml-mismatch":
+        print(
+            "[WARN] nvidia-smi reported a Proxmox host/LXC NVML Driver/library version mismatch "
+            f"({smi_detail}). Measuring real CUDA device VRAM directly via torch.cuda.mem_get_info(0)."
+        )
+
     torch.cuda.reset_peak_memory_stats()
+    free_before, _total_before = torch.cuda.mem_get_info(0)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         audio_file = wav_path if wav_path is not None else generate_synthetic_speech_wav(Path(tmpdir) / "probe.wav")
         pcm_16k = _load_wav_48k_or_16k(audio_file)
 
         vad_model = load_silero_vad()
-        model = WhisperModel(model_size, device="cuda", compute_type="int8")
-
         audio_tensor = torch.tensor(pcm_16k, dtype=torch.float32)
         audio_np = np.asarray(pcm_16k, dtype=np.float32)
 
-        # Warm-up run (loads CUDA kernels / cuBLAS / CTranslate2 buffers)
-        _ = get_speech_timestamps(audio_tensor, vad_model, sampling_rate=16_000)
-        segs, _ = model.transcribe(audio_np, language="en", beam_size=1, vad_filter=False)
-        _ = list(segs)
+        try:
+            model = WhisperModel(model_size, device="cuda", compute_type="int8")
+
+            # Warm-up run (loads CUDA kernels / cuBLAS / CTranslate2 buffers)
+            _ = get_speech_timestamps(audio_tensor, vad_model, sampling_rate=16_000)
+            segs, _ = model.transcribe(audio_np, language="en", beam_size=1, vad_filter=False)
+            _ = list(segs)
+        except RuntimeError as exc:
+            err_msg = str(exc)
+            if "libcublas" in err_msg or "libcudnn" in err_msg:
+                print(
+                    f"[FAIL] CUDA shared library error while running faster-whisper: {exc}\n"
+                    "Install the Linux CUDA 12 / cuDNN 9 runtime wheels and run via the wrapper:\n"
+                    "  director-sidecar/.venv/bin/pip install -e 'director-sidecar[stt,server]'\n"
+                    "  ./scripts/phase0/run_04_proxmox_stt.sh",
+                    file=sys.stderr,
+                )
+                return 1
+            raise
 
         vad_times_ms: list[float] = []
         stt_times_ms: list[float] = []
@@ -280,19 +405,24 @@ def run_cuda_benchmark(
                 f"speech_chunks={len(speech_ts)} text={last_text!r} gate={last_gate['reason']}"
             )
 
+        free_after, total_after = torch.cuda.mem_get_info(0)
+        vram_stats = compute_cuda_vram_delta_mb(free_before, free_after, total_after)
         peak_torch_mb = torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)
+        effective_vram_mb = max(peak_torch_mb, vram_stats["delta_mb"])
         avg_stt_ms = sum(stt_times_ms) / len(stt_times_ms)
-        smi_after = _query_nvidia_smi()
+        smi_after, _ = _query_nvidia_smi()
         print(
             f"[Phase 0.4 Summary] model={model_size} int8 | avg_vad={sum(vad_times_ms)/len(vad_times_ms):.1f}ms "
-            f"| avg_stt={avg_stt_ms:.1f}ms | peak_torch_vram={peak_torch_mb:.1f}MB | nvidia-smi={smi_after}"
+            f"| avg_stt={avg_stt_ms:.1f}ms | cuda_delta_vram={vram_stats['delta_mb']:.1f}MB "
+            f"| gpu_used={vram_stats['used_after_mb']:.1f}/{vram_stats['total_mb']:.0f}MB "
+            f"| peak_torch_vram={peak_torch_mb:.1f}MB | nvidia-smi={smi_after}"
         )
 
-        vram_ok = peak_torch_mb <= max_vram_mb
+        vram_ok = effective_vram_mb <= max_vram_mb
         latency_ok = avg_stt_ms <= max_latency_ms
         if not (vram_ok and latency_ok):
             print(
-                f"[FAIL] Budget exceeded: vram_ok={vram_ok} ({peak_torch_mb:.1f} <= {max_vram_mb} MB), "
+                f"[FAIL] Budget exceeded: vram_ok={vram_ok} ({effective_vram_mb:.1f} <= {max_vram_mb} MB), "
                 f"latency_ok={latency_ok} ({avg_stt_ms:.1f} <= {max_latency_ms} ms)",
                 file=sys.stderr,
             )

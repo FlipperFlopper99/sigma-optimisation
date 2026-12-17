@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import struct
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -141,6 +142,33 @@ class Phase0OfflineTests(unittest.TestCase):
             target_phrases=smoke_stt.DEFAULT_TARGET_PHRASES,
         )
         self.assertFalse(false_word["passed"])
+
+    def test_discover_nvidia_lib_dirs_finds_cuda_wheel_libs_and_skips_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            site_dir = Path(tmpdir) / "site-packages"
+            cublas_lib = site_dir / "nvidia" / "cublas" / "lib"
+            cudnn_lib = site_dir / "nvidia" / "cudnn" / "lib"
+            not_a_dir = site_dir / "nvidia" / "bogus" / "lib"
+            cublas_lib.mkdir(parents=True)
+            cudnn_lib.mkdir(parents=True)
+            not_a_dir.parent.mkdir(parents=True)
+            not_a_dir.write_text("not a directory", encoding="utf-8")
+
+            found = smoke_stt.discover_nvidia_lib_dirs([site_dir])
+            self.assertEqual(found, sorted([cublas_lib, cudnn_lib], key=lambda p: str(p)))
+
+    def test_compute_cuda_vram_delta_mb(self) -> None:
+        mib = 1024 * 1024
+        total = 4096 * mib
+        stats = smoke_stt.compute_cuda_vram_delta_mb(
+            free_before_bytes=3900 * mib,
+            free_after_bytes=3200 * mib,
+            total_bytes=total,
+        )
+        self.assertAlmostEqual(stats["total_mb"], 4096.0)
+        self.assertAlmostEqual(stats["used_before_mb"], 196.0)
+        self.assertAlmostEqual(stats["used_after_mb"], 896.0)
+        self.assertAlmostEqual(stats["delta_mb"], 700.0)
 
 
 if __name__ == "__main__":
