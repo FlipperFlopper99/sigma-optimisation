@@ -14,6 +14,7 @@ import com.sigma.optimisation.event.MoonCycleManager;
 import com.sigma.optimisation.event.Tier1TensionBreakerManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
 import com.sigma.optimisation.network.SigmaPayloads;
+import com.sigma.optimisation.sound.SigmaSounds;
 import com.sigma.optimisation.voice.SigmaVoicechatPlugin;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -44,6 +45,7 @@ public class SigmaOptimisationMod implements ModInitializer {
         LOGGER.info("[SigmaOptimisation] Initializing common runtime modules (MC 26.3)");
 
         SigmaEntities.register();
+        SigmaSounds.register();
         SigmaPayloads.registerPayloadTypes();
         ServerNetworkHandler.register();
         Tier1TensionBreakerManager.getInstance().register();

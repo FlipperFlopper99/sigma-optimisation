@@ -1,8 +1,10 @@
 package com.sigma.optimisation.entity;
 
+import com.sigma.optimisation.sound.SigmaSounds;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvent;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -13,8 +15,8 @@ import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 
 /**
- * Tier 1 tension-breaker "Dank Sheep": lime-dyed sheep with deep chill voice pitch
- * and gentle campfire smoke / happy villager particles.
+ * Tier 1 tension-breaker "Dank Sheep": lime-dyed sheep playing custom audio
+ * with gentle campfire smoke / happy villager particles.
  */
 public class DankSheepEntity extends Sheep {
     public static final int DEFAULT_MAX_LIFETIME_TICKS = 6_000;
@@ -42,8 +44,18 @@ public class DankSheepEntity extends Sheep {
     }
 
     @Override
+    protected SoundEvent getAmbientSound() {
+        return SigmaSounds.CALIB_CHIME_01;
+    }
+
+    @Override
+    public void playAmbientSound() {
+        this.playSound(SigmaSounds.CALIB_CHIME_01, 1.0f, 1.0f);
+    }
+
+    @Override
     public float getVoicePitch() {
-        return 0.56f + (this.random.nextFloat() - this.random.nextFloat()) * 0.08f;
+        return super.getVoicePitch();
     }
 
     @Override

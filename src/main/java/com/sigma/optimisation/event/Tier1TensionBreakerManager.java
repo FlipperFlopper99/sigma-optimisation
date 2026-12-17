@@ -10,6 +10,7 @@ import com.sigma.optimisation.director.HorrorSuppressionManager;
 import com.sigma.optimisation.director.WorldHorrorState;
 import com.sigma.optimisation.entity.DankSheepEntity;
 import com.sigma.optimisation.entity.SigmaEntities;
+import com.sigma.optimisation.sound.SigmaSounds;
 import net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -459,7 +460,7 @@ public final class Tier1TensionBreakerManager {
         level.sendParticles(ParticleTypes.HAPPY_VILLAGER,
                 spawnPos.x, spawnPos.y + 1.0, spawnPos.z, 6, 0.4, 0.3, 0.4, 0.01);
         level.playSound(null, spawnPos.x, spawnPos.y, spawnPos.z,
-                SoundEvents.SHEEP_AMBIENT, SoundSource.NEUTRAL, 0.85f, 0.55f);
+                SigmaSounds.CALIB_CHIME_01, SoundSource.NEUTRAL, 1.0f, 1.0f);
         return new DirectorTriggerRegistry.TriggerResult(
                 true,
                 String.format("Spawned Dank Sheep near %s at (%.1f, %.1f, %.1f).",

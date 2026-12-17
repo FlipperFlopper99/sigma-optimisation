@@ -19,6 +19,7 @@ import com.sigma.optimisation.event.BloodMoonSpawnContext;
 import com.sigma.optimisation.event.LongRangeProxyManager;
 import com.sigma.optimisation.event.MoonCycleManager;
 import com.sigma.optimisation.event.Tier1TensionBreakerManager;
+import com.sigma.optimisation.sound.SigmaSounds;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.component.DataComponentInitializers;
 import net.minecraft.core.component.DataComponents;
@@ -72,6 +73,8 @@ class Milestone3Test {
         assertEquals("sigma_optimisation:dank_sheep", SigmaEntities.DANK_SHEEP_ID.toString());
         assertEquals(SigmaEntities.CALIBRATION_FIGURE_ID, SigmaEntities.CALIBRATION_FIGURE_KEY.identifier());
         assertEquals(SigmaEntities.DANK_SHEEP_ID, SigmaEntities.DANK_SHEEP_KEY.identifier());
+        assertEquals("sigma_optimisation:calib_chime_01", SigmaSounds.CALIB_CHIME_01_ID.toString());
+        assertEquals(SigmaSounds.CALIB_CHIME_01_ID, SigmaSounds.CALIB_CHIME_01.location());
 
         AttributeSupplier hbAttrs = HerobrineEntity.createAttributes().build();
         assertEquals(200.0, hbAttrs.getBaseValue(Attributes.MAX_HEALTH), 1e-4);

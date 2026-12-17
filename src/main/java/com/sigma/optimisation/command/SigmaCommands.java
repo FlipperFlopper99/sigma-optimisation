@@ -23,6 +23,7 @@ import com.sigma.optimisation.entity.HerobrineEntity;
 import com.sigma.optimisation.entity.SigmaEntities;
 import com.sigma.optimisation.event.LongRangeProxyManager;
 import com.sigma.optimisation.network.ServerNetworkHandler;
+import com.sigma.optimisation.sound.SigmaSounds;
 import com.sigma.optimisation.voice.SigmaVoicechatPlugin;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.commands.CommandSourceStack;
@@ -34,6 +35,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 
@@ -603,6 +605,8 @@ public final class SigmaCommands {
                     context.getSource().sendFailure(Component.literal("[SigmaOptimisation] Failed to spawn Dank Sheep."));
                     return 0;
                 }
+                level.playSound(null, spawnPos.x, spawnPos.y, spawnPos.z,
+                        SigmaSounds.CALIB_CHIME_01, SoundSource.NEUTRAL, 1.0f, 1.0f);
                 context.getSource().sendSuccess(
                         () -> Component.literal("[SigmaOptimisation] Spawned Dank Sheep near " + target.getName().getString()),
                         true);

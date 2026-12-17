@@ -3,14 +3,18 @@ package com.sigma.optimisation.client;
 import com.sigma.optimisation.client.hud.ClientCalibrationState;
 import com.sigma.optimisation.client.render.SkyLunarCalibration;
 import com.sigma.optimisation.network.SigmaPayloads;
+import net.minecraft.client.sounds.JOrbisAudioStream;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
+import javax.sound.sampled.AudioFormat;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -119,5 +123,46 @@ class Milestone3ClientTest {
 
         ClientCalibrationState.tick(1_100L);
         assertFalse(ClientCalibrationState.getProxyState().active());
+    }
+
+    @Test
+    void dankSheepSoundAssetIsMonoOggVorbisAndDecodesViaJOrbis() throws IOException {
+        Path soundsJson = Path.of("src/client/resources/assets/sigma_optimisation/sounds.json");
+        Path oggFile = Path.of("src/client/resources/assets/sigma_optimisation/sounds/calib_chime_01.ogg");
+        assertTrue(Files.exists(soundsJson), "Missing sounds.json");
+        assertTrue(Files.exists(oggFile), "Missing calib_chime_01.ogg");
+
+        String jsonText = Files.readString(soundsJson, StandardCharsets.UTF_8);
+        assertTrue(jsonText.contains("\"calib_chime_01\""));
+        assertTrue(jsonText.contains("\"sigma_optimisation:calib_chime_01\""));
+
+        byte[] rawBytes = Files.readAllBytes(oggFile);
+        assertTrue(rawBytes.length > 100);
+        assertEquals('O', (char) rawBytes[0]);
+        assertEquals('g', (char) rawBytes[1]);
+        assertEquals('g', (char) rawBytes[2]);
+        assertEquals('S', (char) rawBytes[3]);
+
+        String latin1 = new String(rawBytes, StandardCharsets.ISO_8859_1);
+        int vorbisIdx = latin1.indexOf("\u0001vorbis");
+        assertTrue(vorbisIdx >= 0, "Expected Ogg Vorbis identification header");
+        int channels = rawBytes[vorbisIdx + 11] & 0xFF;
+        assertEquals(1, channels, "Expected mono Ogg Vorbis for 3D spatialization");
+
+        String asciiLower = latin1.toLowerCase(Locale.ROOT);
+        String jsonLower = jsonText.toLowerCase(Locale.ROOT);
+        for (String term : FORBIDDEN_TERMS) {
+            assertFalse(asciiLower.contains(term), "calib_chime_01.ogg leaked forbidden term: " + term);
+            assertFalse(jsonLower.contains(term), "sounds.json leaked forbidden term: " + term);
+        }
+
+        try (InputStream in = Files.newInputStream(oggFile);
+             JOrbisAudioStream stream = new JOrbisAudioStream(in)) {
+            AudioFormat fmt = stream.getFormat();
+            assertEquals(1, fmt.getChannels());
+            assertEquals(44_100.0f, fmt.getSampleRate(), 1.0f);
+            ByteBuffer decoded = stream.readAll();
+            assertTrue(decoded.remaining() > 16_000, "Expected non-empty decoded PCM samples, got " + decoded.remaining());
+        }
     }
 }
